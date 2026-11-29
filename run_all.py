@@ -14,7 +14,7 @@ Usage
   python run_all.py --backfill             # full available history
   python run_all.py --stage 1              # free/public sources only
   python run_all.py --only commodity_macro,gas_prices,finnhub
-  python run_all.py --skip fundamentals,synthetic_options
+  python run_all.py --skip fundamentals,news_sentiment
   python run_all.py --dry-run              # print commands, don't execute
   python run_all.py --no-validate          # skip post-run validation
   python run_all.py --no-compact           # skip post-run curated compaction
@@ -1221,14 +1221,22 @@ PIPELINES: list[PipelineSpec] = [
         # ~12min + ~2min for the bisected SPY/QQQ -- headroom kept for slow days.
         timeout=3600,
     ),
-    PipelineSpec(
-        name="options_chain",
-        file="options_chain_pipeline.py",
-        desc="Schwab options metrics and chain snapshot",
-        stage=2,
-        tables=["options_metrics", "options_chain"],
-        requires_env=["SCHWAB_API_KEY", "SCHWAB_APP_SECRET"],
-    ),
+    # Unwired 2026-11-29: duplicated by schwab_options. Since 2026-10-01
+    # schwab_options holds full chains for ~512 symbols, including every DJIA
+    # name this pipeline pulled, with the same same-day total open interest
+    # (median difference 0 over 540 symbol-days). options_metrics is exactly
+    # the sums of options_chain. Both tables keep their frozen history; the
+    # options_chain rows for 2026-08-11..09-30 are the only full DJIA chains
+    # for those days (schwab_options then held ~320 contracts per symbol).
+    # analytics/options.py still reads options_chain as an iv_summary fallback.
+    # PipelineSpec(
+    #     name="options_chain",
+    #     file="options_chain_pipeline.py",
+    #     desc="Schwab options metrics and chain snapshot",
+    #     stage=2,
+    #     tables=["options_metrics", "options_chain"],
+    #     requires_env=["SCHWAB_API_KEY", "SCHWAB_APP_SECRET"],
+    # ),
     PipelineSpec(
         name="schwab_intraday",
         file="schwab_intraday_pipeline.py",
@@ -1257,15 +1265,21 @@ PIPELINES: list[PipelineSpec] = [
         backfill_args=["--backfill"],
     ),
     # ── Stage 3 — Derived (depends on Stage 1/2 output) ────────────────────────
-    PipelineSpec(
-        name="synthetic_options",
-        file="synthetic_options_pipeline.py",
-        desc="BSM/BS2002 synthetic option pricing (requires prices table)",
-        stage=3,
-        tables=["synthetic_options"],
-        backfill_args=["--backfill"],
-        timeout=1200,
-    ),
+    # Unwired 2026-11-29: model output (BSM/BS2002 on realized vol) with no
+    # consumer except scratch/validate_synthetic_options.py. A price built from
+    # realized vol carries no implied-vs-realized gap, so it cannot stand in
+    # for market option prices. The pipeline still runs by hand and can
+    # rebuild any history from prices; the table keeps its frozen rows
+    # (2026-06-16..11-24). pricing_models.py stays.
+    # PipelineSpec(
+    #     name="synthetic_options",
+    #     file="synthetic_options_pipeline.py",
+    #     desc="BSM/BS2002 synthetic option pricing (requires prices table)",
+    #     stage=3,
+    #     tables=["synthetic_options"],
+    #     backfill_args=["--backfill"],
+    #     timeout=1200,
+    # ),
     PipelineSpec(
         name="news_sentiment",
         file="news_sentiment_pipeline.py",

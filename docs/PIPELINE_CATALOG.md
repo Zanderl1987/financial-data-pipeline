@@ -41,9 +41,9 @@ chains are snapshot-only, hence accumulating `schwab_options` daily matters.
 
 | Pipeline | Tables | What it fetches | Key |
 |---|---|---|---|
-| `options_chain_pipeline.py` | `options_metrics`, `options_chain` | Options chain + derived metrics | — |
+| `options_chain_pipeline.py` | `options_metrics`, `options_chain` | DJIA options chain + derived metrics. **Unwired from `run_all.py` 2026-11-29**: duplicated by `schwab_options` full chains since 2026-10-01; tables kept as frozen history (2026-08-11..11-25) | — |
 | `yahoo_options_pipeline.py` | `options_history` | Full Yahoo chain (all expirations/strikes) then per-contract historical OHLCV in a resumable second phase | — |
-| `synthetic_options_pipeline.py` | `synthetic_options` | Theoretical option prices/greeks over a moneyness × DTE grid, closed-form-priced from spot/rate/vol inputs sourced elsewhere in the store — gives deep history where real captured chains are shallow | — |
+| `synthetic_options_pipeline.py` | `synthetic_options` | Theoretical option prices/greeks over a moneyness × DTE grid, closed-form-priced from spot/rate/vol inputs sourced elsewhere in the store. **Unwired from `run_all.py` 2026-11-29**: no consumer, and realized-vol prices carry no implied-vs-realized gap, so they cannot stand in for market prices. Runs by hand; table kept frozen (2026-06-16..11-24) | — |
 
 ## Fundamentals
 

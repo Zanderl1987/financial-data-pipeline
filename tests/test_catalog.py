@@ -602,6 +602,13 @@ class TestNoOrphanedTables:
         # the pipeline was unwired 2026-11-13. Its funds now land in
         # fund_holdings via issuer pipelines; see run_all.py's note.
         "etf_holdings",
+        # Frozen history: options_chain_pipeline.py was unwired 2026-11-29,
+        # duplicated by schwab_options full chains since 2026-10-01.
+        "options_metrics",
+        "options_chain",
+        # Frozen history: synthetic_options_pipeline.py was unwired
+        # 2026-11-29 (model output, no consumer); it still runs by hand.
+        "synthetic_options",
     }
 
     def test_every_catalog_table_has_a_producing_pipeline(self):
