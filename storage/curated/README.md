@@ -16,7 +16,7 @@ size_categories:
 
 # Financial Data Pipeline — Full Curated Snapshot
 
-A comprehensive financial dataset covering **239 tables** and **176,615,834 rows** across macro, market, and alternative data sources.
+A comprehensive financial dataset covering **243 tables** and **185,957,915 rows** across macro, market, and alternative data sources.
 
 ## Data Sources
 
@@ -24,7 +24,7 @@ A comprehensive financial dataset covering **239 tables** and **176,615,834 rows
 |---|---|---|
 | Market Prices | 18 | Tiingo, Schwab, Finnhub, CBOE |
 | Macro & Economic | 91 | FRED, BLS, BEA, Treasury, EIA, EPA |
-| Fundamentals | 84 | SEC EDGAR, Finnhub, SimFin, Alpha Vantage |
+| Fundamentals | 88 | SEC EDGAR, Finnhub, SimFin, Alpha Vantage |
 | Alternative Data | 32 | Congressional trades, insider transactions, patents, OpenFDA |
 | Crypto & Forex | 8 | CoinGecko, Tiingo |
 | Index & Holdings | 4 | Wikipedia, BlackRock, EdgarTools, OpenFIGI |
@@ -86,11 +86,11 @@ Full source, tests, and architecture docs: https://github.com/Zanderl1987/financ
 
 ## Build Info
 
-- **Generated**: 2026-11-21
+- **Generated**: 2026-12-01
 - **Pipeline**: financial-data-pipeline (https://github.com/Zanderl1987/financial-data-pipeline)
-- **Tables**: 239
-- **Total Rows**: 176,615,834
-- **Total Size**: 5988.5 MB
+- **Tables**: 243
+- **Total Rows**: 185,957,915
+- **Total Size**: 6251.1 MB
 
 ## License
 

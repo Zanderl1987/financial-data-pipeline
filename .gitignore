@@ -35,6 +35,8 @@ annualof.txt
 # Unified paper-trade / forward-book ledger output (strategies/ledger.py):
 # regenerable runtime state, same as storage/reports/.
 storage/ledger/
+# Daily open-book state written by strategies/portfolio.py: runtime state, same as above.
+storage/eval_artifacts/tv_survivor_portfolio_daily/
 
 # Resumable backfill checkpoints (congressional_trades). Regenerable local
 # state, and deliberately outside storage/raw/ so query.py's CATALOG globs
