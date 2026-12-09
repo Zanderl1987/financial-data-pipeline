@@ -122,9 +122,15 @@ full diagnostic trail.
   `fund_holdings` hit 467 metadata files this way after only a handful of runs
   before being fixed. See `fund_holdings_pipeline.py`/`etf_holdings_pipeline.py`'s
   `write_to_iceberg()` and `iceberg_utils.expire_old_snapshots()` (called after
-  every write, retains 30 days of snapshot history — trims the logical snapshot
-  log, though pyiceberg 0.11.1's Python client has no on-disk orphan-file GC yet,
-  so it doesn't reclaim old data/manifest files already written).
+  every write, retains `iceberg_utils.RETAIN_DAYS` = 1 day of snapshot history — trims
+  the logical snapshot log, though pyiceberg 0.11.1's Python client has no on-disk
+  orphan-file GC yet, so it doesn't reclaim old data/manifest files already written).
+  **Keep retention short.** pyiceberg deep-copies the whole metadata, every snapshot
+  included, dozens of times per staged overwrite, so writes slow in step with the
+  snapshot count. fund_holdings gains ~400 snapshots a night; at 30-day retention it
+  reached 7,537 and one fund took 26 s to stage, so nport_series_holdings and
+  schwab_holdings timed out nightly from 2026-11-21 (fixed 2026-12-09: 1.4 s at 378).
+  Pass no `retain_days` from a pipeline (guard: `tests/test_iceberg_utils.py`).
 - **Retired data files ARE the history.** query.py/curated glob every parquet under
   `data/`, not the live snapshot. fund_holdings overwrites a fund's whole partition each
   run, so its live snapshot holds ~2% of the rows (567k of 23.4M, 2026-11-14); reading

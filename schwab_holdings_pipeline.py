@@ -240,7 +240,7 @@ def write_to_iceberg(all_data: list[pd.DataFrame]) -> int:
     try:
         from iceberg_utils import expire_old_snapshots
         table.refresh()
-        expire_old_snapshots(table, retain_days=30, log=log)
+        expire_old_snapshots(table, log=log)
     except Exception as e:
         log.warning(f"[Iceberg] Snapshot expiration failed (non-fatal): {e}")
 

@@ -7,7 +7,16 @@ import datetime
 import logging
 
 
-def expire_old_snapshots(table, retain_days: int = 30, log: logging.Logger | None = None) -> int:
+# Keep one night of snapshots (enough to roll back the last run). Not 30: pyiceberg 0.11.1
+# deep-copies the whole table metadata, every snapshot included, dozens of times per staged
+# overwrite, so each write slows in step with the snapshot count. fund_holdings gains ~400
+# snapshots a night; at 7,537 one fund's overwrite took 26 s (0.37 s with 50), and
+# nport_series_holdings / schwab_holdings hit their timeouts every night from 2026-11-21.
+# Nothing reads old snapshots: history comes from globbing the data files, which expiry keeps.
+RETAIN_DAYS = 1
+
+
+def expire_old_snapshots(table, retain_days: int = RETAIN_DAYS, log: logging.Logger | None = None) -> int:
     """Expire snapshots older than retain_days, always keeping the current snapshot.
 
     This trims the logical snapshot history recorded in the table's metadata.json
