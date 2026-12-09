@@ -250,6 +250,16 @@ left a trace. The task's own last result is the one record that survives, so thi
 that from outside. A job stays listed until its next run succeeds. Codes are decoded in the
 flag file (`0xC000013A` killed, `0x800710E0` refused to start, etc.).
 
+## ClaudeAuto-SchwabReauthReminder (Windows Scheduled Task)
+
+Daily 10:00 AM (catches up after sleep): `scripts\schwab_reauth_reminder.py` under `pythonw`
+reads the Schwab refresh token's issue time from `tokens.db` (no network). It stays silent
+until the token expires within 48 h or is already unusable, then shows a dialog; **Yes** opens
+a terminal running `scripts\schwab_reauth.py`. Daily rather than weekly because the 7-day
+clock restarts at each renewal, so a fixed weekday would drift from the real expiry; 48 h
+gives two chances before it lapses. Try it with `--dry-run` (prints the decision) or
+`--force` (shows the dialog now). Registered 2026-12-09.
+
 ## Battery gating — read this before diagnosing a task that "didn't run"
 
 `Register-ScheduledTask` defaults `DisallowStartIfOnBatteries` and
