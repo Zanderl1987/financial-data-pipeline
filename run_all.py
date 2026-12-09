@@ -35,6 +35,7 @@ from dotenv import load_dotenv
 REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, REPO_ROOT)
 
+import cloud_jobs
 import curated
 from validate import validate_table
 from logging_utils import get_logger, log_pipeline_failure
@@ -1307,6 +1308,18 @@ PIPELINES: list[PipelineSpec] = [
         timeout=1800,
     ),
 ]
+
+# First in stage 1: copy what the cloud collect (GitHub Actions) uploaded, so run_all
+# rebuilds those pipelines' curated tables. The pipelines themselves run in the cloud and are
+# off the PC's job lists; see cloud_jobs.py.
+PIPELINES.insert(0, PipelineSpec(
+    name="cloud_landing",
+    file="cloud_landing_pipeline.py",
+    desc="Copy the cloud collect's raw files (GitHub Actions -> HF landing dataset) into storage/raw",
+    stage=1,
+    tables=sorted({t for p in PIPELINES if p.name in cloud_jobs.CLOUD_PIPELINES for t in p.tables}),
+    timeout=600,
+))
 
 
 # ── Run result ─────────────────────────────────────────────────────────────────

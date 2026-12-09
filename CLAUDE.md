@@ -1,8 +1,13 @@
 # CLAUDE.md — financial-data-pipeline
 
 Free/public-source financial data pipelines → partitioned Parquet → DuckDB query layer →
-analytics/factor signals → event backtesting. Owner: Zander (GitHub `Zanderl1987`, private,
+analytics/factor signals → event backtesting. Owner: Zander (GitHub `Zanderl1987`, public,
 default branch `master`).
+
+**A few pipelines run in GitHub Actions, not on this PC** (`cloud_jobs.py`, since 2026-12-10).
+Their files arrive through the `cloud_landing` pipeline from the HF dataset
+`ZanderL1337/fdp-cloud-landing`. Don't add them back to the PC's job lists, and never run
+`scripts/cloud_collect.py` in this checkout. See docs/AUTOMATION.md "cloud-collect".
 
 **148 PASS / 80 NO DATA CATALOG tables, 466 tests passing** as of 2026-07-26. Verify with the
 commands below rather than trusting this line if it looks stale.

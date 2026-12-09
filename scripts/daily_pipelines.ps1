@@ -76,7 +76,10 @@ $skip = @(
     # had stopped answering, and ftp2 works.)
     "schwab_portfolio",
     # already in ClaudeAuto-DailyAccumulators
-    "tradingview", "short_interest", "finnhub_events"
+    "short_interest",
+    # run in GitHub Actions since 2026-12-10 (cloud_jobs.CLOUD_PIPELINES); cloud_landing
+    # (not skipped) copies their files in. tests/test_cloud_jobs.py keeps this in step.
+    "tradingview", "finnhub_events", "defillama", "ibkr_borrow_fee"
 ) -join ","
 
 New-Item -ItemType Directory -Force -Path $reportDir | Out-Null

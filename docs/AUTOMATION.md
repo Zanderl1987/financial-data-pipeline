@@ -250,6 +250,33 @@ left a trace. The task's own last result is the one record that survives, so thi
 that from outside. A job stays listed until its next run succeeds. Codes are decoded in the
 flag file (`0xC000013A` killed, `0x800710E0` refused to start, etc.).
 
+## cloud-collect (GitHub Actions) + `cloud_landing`
+
+Some pipelines run on GitHub's servers instead of this PC, so a night with the PC off doesn't
+leave a permanent hole in snapshot-only tables. The list lives in `cloud_jobs.py`
+(`CLOUD_PIPELINES`: tradingview, defillama, finnhub_events, ibkr_borrow_fee, since 2026-12-10).
+
+- **Cloud side:** `.github/workflows/cloud-collect.yml`, daily 11:00 UTC, runs
+  `scripts/cloud_collect.py`. Each pipeline runs through `run_all.py --only <name>` with
+  curated, validation and HF sync off, then every raw Parquet file goes to the public HF
+  dataset `ZanderL1337/fdp-cloud-landing` under `raw/` (same layout as `storage/raw/`), in one
+  commit with a `runs/<stamp>.json` manifest. Logs are not uploaded (public dataset; a log
+  can echo a key). Secrets: `HF_TOKEN` (write), `FINNHUB_API_KEY`. A missing secret fails the
+  job instead of passing as SKIP. `TRIAL_PIPELINES` also run there with output discarded, to
+  see whether their sources block GitHub's servers.
+- **Manual test run:** Actions -> cloud-collect -> Run workflow, folder `test` (the default
+  for manual runs). The PC never pulls `test/`.
+- **PC side:** `cloud_landing` (`cloud_landing_pipeline.py`) is first in stage 1. It copies
+  new files from `raw/` into `storage/raw/` (never overwriting), and run_all rebuilds curated
+  for the cloud pipelines' tables and syncs HF as usual. It runs in the 9:00 accumulators job
+  and in the nightly job. It FAILS if nothing was uploaded to `raw/` for 36 h, so a broken
+  cloud job shows up on this PC too.
+- **The PC must not also run them:** a second fetch on the same day doubles that day
+  (`tv_ratings` has no curated key). They're in the nightly `$skip` list and out of the
+  accumulators `--only` list; `tests/test_cloud_jobs.py` checks both.
+- **`scripts/cloud_collect.py` refuses to run if `storage/raw/` already holds Parquet**: on
+  this PC it would upload and then delete the whole store. Test it in a fresh worktree.
+
 ## ClaudeAuto-SchwabReauthReminder (Windows Scheduled Task)
 
 Daily 10:00 AM (catches up after sleep): `scripts\schwab_reauth_reminder.py` under `pythonw`
