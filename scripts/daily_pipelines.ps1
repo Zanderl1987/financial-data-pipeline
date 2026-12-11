@@ -65,7 +65,9 @@ $skip = @(
     # one-time backfill at 5 req/min, run detached (strike-intro study)
     "massive_option_listings",
     # known-dead sources
-    "nasdaq_data_link", "usda", "congressional_trades",
+    "nasdaq_data_link", "usda",
+    # (congressional_trades was here until 2026-12-11, three months after its 2026-08-28
+    # rewrite to the official House Clerk + Senate eFD sources made it work again.)
     #   patents: search.patentsview.org is NXDOMAIN (moved to USPTO ODP, needs a
     #   key); it exited 0 with no data every night, 12 min of DNS retries.
     "patents",
@@ -81,6 +83,14 @@ $skip = @(
     # (not skipped) copies their files in. tests/test_cloud_jobs.py keeps this in step.
     "tradingview", "finnhub_events", "defillama", "ibkr_borrow_fee"
 ) -join ","
+
+# The EIA pipelines are skipped daily for their metered key, but skipping them every day left
+# the EIA tables 6+ weeks stale (found 2026-12-11). Their data is weekly or monthly, so the
+# Sunday run includes them. tests/test_catalog.py checks every name here is also in $skip.
+$weeklyOnSunday = @("eia", "eia_expansion", "eia_petng_prices", "eia_hourly_grid", "gas_prices")
+if ((Get-Date).DayOfWeek -eq [DayOfWeek]::Sunday) {
+    $skip = (($skip -split ",") | Where-Object { $_ -notin $weeklyOnSunday }) -join ","
+}
 
 New-Item -ItemType Directory -Force -Path $reportDir | Out-Null
 Set-Location $repo

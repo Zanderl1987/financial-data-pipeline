@@ -685,6 +685,22 @@ class TestScheduledJobSkipLists:
             f"{script} skips names that match no PipelineSpec (silent no-op): {unknown}"
         )
 
+    def test_weekly_names_are_daily_skips(self):
+        """daily_pipelines.ps1 un-skips $weeklyOnSunday on Sundays; a name there that is not
+        in $skip would be a no-op, and the pipeline it meant to run weekly would run daily
+        or never."""
+        import re
+
+        path = os.path.join(REPO_ROOT, "scripts/daily_pipelines.ps1")
+        with open(path, encoding="utf-8") as f:
+            body = f.read()
+        m = re.search(r"\$weeklyOnSunday\s*=\s*@\((.*?)\)", body, re.S)
+        assert m, "no $weeklyOnSunday block"
+        weekly = re.findall(r'"([^"]+)"', m.group(1))
+        assert weekly
+        missing = [w for w in weekly if w not in self._skip_names(path)]
+        assert not missing, f"$weeklyOnSunday names not in $skip: {missing}"
+
 
 class TestDocumentedScriptsAreTracked:
     """

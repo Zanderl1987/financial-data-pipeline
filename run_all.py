@@ -387,7 +387,7 @@ PIPELINES: list[PipelineSpec] = [
         stage=1,
         tables=["congressional_trades"],
         backfill_args=["--backfill"],
-        timeout=300,
+        timeout=1200,  # ~500 House PDFs to parse per run
     ),
     PipelineSpec(
         name="california_disclosures",
