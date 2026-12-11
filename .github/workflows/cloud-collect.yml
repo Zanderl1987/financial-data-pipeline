@@ -2,6 +2,8 @@
 # raw files to the landing dataset; the PC's `cloud_landing` pipeline pulls them in.
 # See cloud_jobs.py and docs/AUTOMATION.md.
 name: cloud-collect
+# The folder in the run title lets the gate below tell raw runs from test runs.
+run-name: cloud-collect (${{ inputs.prefix || 'raw' }})
 
 on:
   schedule:
@@ -20,8 +22,45 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  collect:
+  # GitHub starts scheduled runs hours late, so this workflow is also started by
+  # workflow_dispatch with prefix=raw (pipeline-dashboard: scripts/dispatch_workflows.ps1 and
+  # sql/dispatch_cron.sql). Only the first raw run of a UTC day collects: these are daily
+  # snapshots, and a second fetch would double that day (tv_ratings has no curated key).
+  # Runs into test/ always go; the PC never pulls them.
+  gate:
     if: github.repository == 'Zanderl1987/financial-data-pipeline'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      go: ${{ steps.check.outputs.go }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          PREFIX: ${{ inputs.prefix || 'raw' }}
+        run: |
+          if [ "$PREFIX" != "raw" ]; then echo "go=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          today=$(date -u +%F)
+          ids=$(gh api -X GET "repos/$REPO/actions/workflows/cloud-collect.yml/runs" -f created=">=$today" \
+                -f per_page=50 \
+                --jq ".workflow_runs[] | select(.id != $RUN_ID and (.display_title | endswith(\"(raw)\"))) | .id")
+          for id in $ids; do
+            ran=$(gh api "repos/$REPO/actions/runs/$id/jobs" \
+                  --jq '[.jobs[] | select(.name == "collect" and .conclusion != "skipped")] | length')
+            if [ "$ran" -gt 0 ]; then
+              echo "Run $id already collected into raw/ today ($today UTC); not collecting again."
+              echo "go=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "go=true" >> "$GITHUB_OUTPUT"
+
+  collect:
+    needs: gate
+    if: needs.gate.outputs.go == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
