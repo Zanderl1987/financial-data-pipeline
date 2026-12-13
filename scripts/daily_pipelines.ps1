@@ -87,7 +87,14 @@ $skip = @(
 # The EIA pipelines are skipped daily for their metered key, but skipping them every day left
 # the EIA tables 6+ weeks stale (found 2026-12-11). Their data is weekly or monthly, so the
 # Sunday run includes them. tests/test_catalog.py checks every name here is also in $skip.
-$weeklyOnSunday = @("eia", "eia_expansion", "eia_petng_prices", "eia_hourly_grid", "gas_prices")
+# alpha_vantage and the two BLS expansions joined 2026-12-13 for the same reason (6+ weeks
+# stale, no other schedule). Cost: alpha_vantage spends up to 25 AV calls at 3 AM, and AV's
+# quota is per IP over a rolling 24 h, so Sunday's 10:30 TranscriptPull and 10:45
+# AVEarningsPacing find it spent (one pacing day in seven). alpha_vantage_fundamentals is
+# NOT here: AVEarningsPacing already runs it daily. The BLS pair shares keyless BLS's
+# 25 queries/day with the nightly bls step; a free BLS_API_KEY (500/day) removes that limit.
+$weeklyOnSunday = @("eia", "eia_expansion", "eia_petng_prices", "eia_hourly_grid", "gas_prices",
+                    "alpha_vantage", "bls_expansion", "bls_oes_qcew")
 if ((Get-Date).DayOfWeek -eq [DayOfWeek]::Sunday) {
     $skip = (($skip -split ",") | Where-Object { $_ -notin $weeklyOnSunday }) -join ","
 }
