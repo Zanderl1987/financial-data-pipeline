@@ -39,4 +39,12 @@ comm>=0.2.0                   # dash transitive dep -- <0.2.0 raises NotImplemen
 # ── Pipeline-specific, not currently installed (pin after installing) ──────
 pytrends       # google_trends_pipeline.py
 praw           # reddit_pipeline.py
-cot_reports    # futures_pipeline.py (CFTC Commitments of Traders)
+cot_reports    # no longer imported (futures_pipeline.py downloads CFTC zips directly since 2026-12-13)
+
+# ── Imported but missing from this file until 2026-12-13 (found setting up a fresh env) ──
+pymupdf        # import fitz: congressional_trades, california_disclosures, gold_bar_holdings pipelines
+statsmodels    # strike_intro/battery.py, strike_intro/excess_model.py
+psutil         # massive_option_listings_pipeline.py
+matplotlib     # visualize_constituents.py
+streamlit      # dashboard.py, scripts/*_dashboard.py
+sqlalchemy     # pyiceberg SqlCatalog (sqlite) -- without it every Iceberg catalog load fails

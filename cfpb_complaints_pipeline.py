@@ -90,17 +90,19 @@ def main():
     print(f"CFPB Complaints Pipeline  mode={mode}\n")
     os.makedirs(COMPLAINTS_DIR, exist_ok=True)
 
+    # Failures return 1: run_all.py only marks FAIL on a non-zero exit, and these
+    # paths used to `return` (exit 0), so a dead download read as PASS.
     zip_path = download_bulk_zip()
     if zip_path is None:
         print("  Download failed.")
-        return
+        return 1
 
     try:
         with zipfile.ZipFile(zip_path) as zf:
             csv_names = [n for n in zf.namelist() if n.endswith(".csv")]
             if not csv_names:
                 print("  No CSV found inside the ZIP.")
-                return
+                return 1
             csv_name = max(csv_names, key=lambda n: zf.getinfo(n).file_size)
             print(f"  Reading {csv_name} in {CHUNK_ROWS:,}-row chunks...")
 
@@ -120,6 +122,9 @@ def main():
                         print(f"    ...{total_rows:,} rows written so far ({part} parts)")
 
             print(f"  -> {part} parquet parts, {total_rows:,} total rows")
+            if total_rows == 0:
+                print("  CSV had no rows.")
+                return 1
     finally:
         try:
             os.remove(zip_path)
@@ -127,7 +132,9 @@ def main():
             pass
 
     print("\n--- CFPB COMPLAINTS PIPELINE COMPLETE ---")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+    sys.exit(main())

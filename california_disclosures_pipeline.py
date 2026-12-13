@@ -789,6 +789,12 @@ def _finalize(rows, fetched_at):
     df["fetched_at"] = fetched_at
     df = df.reset_index(drop=True)
     df["row_index"] = df.groupby("index_id").cumcount()
+    # A date after the statement was filed, or before 1900, is a misread digit run
+    # (seen live: 2061-06-25 and 1122-09-10). Blank the date, keep the row.
+    filed = pd.to_datetime(df.get("filed_date"), errors="coerce")
+    for col in ("acquired_date", "disposed_date"):
+        d = pd.to_datetime(df[col], errors="coerce")
+        df.loc[(d > filed) | (d < pd.Timestamp("1900-01-01")), col] = None
     df["date"] = df["acquired_date"].fillna(df["disposed_date"])
     return df
 
