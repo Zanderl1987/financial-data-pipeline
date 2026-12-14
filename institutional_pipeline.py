@@ -10,10 +10,12 @@ Uses the SEC EDGAR EFTS (Electronic Full-Text Search) API directly.
 No API key required. Please include a user-agent in requests per SEC policy
 (set EDGAR_USER_AGENT in .env, e.g. "YourName your@email.com").
 
-Institutions tracked:
-  Berkshire Hathaway, Vanguard, BlackRock, Fidelity, State Street,
-  ARK Investment, Bridgewater, Citadel, Renaissance, Third Point,
-  Pershing Square, Tiger Global, D.E. Shaw, Two Sigma, Coatue
+Institutions tracked: see INSTITUTIONS (20 filers, each CIK checked against
+its SEC-registered name on every run).
+
+Exit code: 1 when a filer is wrong or unreachable, has no 13F-HR filings, or
+has a filing that could not be fetched or parsed (rows that did land are still
+written), so run_all shows FAIL instead of a silent partial PASS.
 
 CLI:
   python institutional_pipeline.py             # last 4 quarters
@@ -28,6 +30,7 @@ import argparse
 import datetime
 import os
 import re
+import sys
 import time
 import xml.etree.ElementTree as ET
 
@@ -45,27 +48,66 @@ BASE_DIR = os.path.join("storage", "raw", "institutional")
 REQUEST_INTERVAL = 0.15  # SEC asks for max ~10 req/sec
 MAX_RETRIES = 3
 
-# CIK numbers for major institutional 13F filers
+# Major 13F filers: label -> (CIK, text the SEC-registered filer name must contain).
+# The name check is load-bearing. Until 2026-12-14 six of these CIKs belonged to
+# other entities (ARK ETF Trust, DFJ Athena, GeoEye, a private person, Enterprise
+# Products) and "Two Sigma" was really Duquesne Family Office, whose holdings were
+# stored under the wrong label for three years. main() refuses a filer whose
+# registered name does not match. Successor filers (verified 2026-12-14):
+#   BlackRock   -> BlackRock, Inc. 2012383 (old 1364742 is BlackRock Finance, no 13F since 2024-08)
+#   Greenlight  -> DME Capital Management 1489933 (Greenlight Capital Inc's last 13F was
+#                  2024-02; DME's next one shares 36 of its 40 CUSIPs)
+#   Pershing    -> Pershing Square Inc. 2026053 (the L.P. files 13F-NT naming it, since 2026-08)
+#   Vanguard    -> Vanguard Group files 13F-NT since 2026-05; its holdings are split
+#                  across six managers, the two largest tracked here.
 INSTITUTIONS = {
-    "Berkshire Hathaway":      "0001067983",
-    "Vanguard Group":          "0000102909",
-    "BlackRock":               "0001364742",
-    "FMR LLC (Fidelity)":      "0000315066",
-    "State Street":            "0000093751",
-    "ARK Investment Mgmt":     "0001579982",
-    "Bridgewater Associates":  "0001350694",
-    "Citadel Advisors":        "0001423298",
-    "D.E. Shaw":               "0001009207",
-    "Two Sigma Investments":   "0001536411",
-    "Third Point LLC":         "0001040570",
-    "Pershing Square Capital": "0001336528",
-    "Coatue Management":       "0001336752",
-    "Tiger Global Mgmt":       "0001167483",
-    "Viking Global Investors": "0001103804",
-    "Greenlight Capital":      "0001079114",
-    "Baupost Group":           "0001061219",
-    "Point72 Asset Mgmt":      "0001603466",
+    "Berkshire Hathaway":      ("0001067983", "BERKSHIRE HATHAWAY"),
+    "Vanguard Group":          ("0000102909", "VANGUARD GROUP"),
+    "Vanguard Capital Mgmt":   ("0002100119", "VANGUARD CAPITAL MANAGEMENT"),
+    "Vanguard Portfolio Mgmt": ("0002100121", "VANGUARD PORTFOLIO MANAGEMENT"),
+    "BlackRock":               ("0002012383", "BLACKROCK, INC."),
+    "FMR LLC (Fidelity)":      ("0000315066", "FMR LLC"),
+    "State Street":            ("0000093751", "STATE STREET CORP"),
+    "ARK Investment Mgmt":     ("0001697748", "ARK INVESTMENT MANAGEMENT"),
+    "Bridgewater Associates":  ("0001350694", "BRIDGEWATER ASSOCIATES"),
+    "Citadel Advisors":        ("0001423053", "CITADEL ADVISORS"),
+    "D.E. Shaw":               ("0001009207", "D. E. SHAW"),
+    "Two Sigma Investments":   ("0001179392", "TWO SIGMA INVESTMENTS"),
+    "Third Point LLC":         ("0001040273", "THIRD POINT"),
+    "Pershing Square Capital": ("0002026053", "PERSHING SQUARE"),
+    "Coatue Management":       ("0001135730", "COATUE MANAGEMENT"),
+    "Tiger Global Mgmt":       ("0001167483", "TIGER GLOBAL MANAGEMENT"),
+    "Viking Global Investors": ("0001103804", "VIKING GLOBAL INVESTORS"),
+    "Greenlight Capital":      ("0001489933", "DME CAPITAL MANAGEMENT"),
+    "Baupost Group":           ("0001061768", "BAUPOST GROUP"),
+    "Point72 Asset Mgmt":      ("0001603466", "POINT72 ASSET MANAGEMENT"),
 }
+
+# Form 13F reported <value> in thousands of dollars until the SEC's amended form took
+# effect on 2023-01-03; filings from then on report whole dollars. Verified on
+# Berkshire's AAPL lines: filed 2022-11-14 -> $0.1382/share raw (thousands), filed
+# 2023-02-14 -> $129.93/share raw (dollars).
+DOLLAR_VALUES_FROM = "2023-01-03"
+# Not every filer switched: Baupost's 2026 filings still report thousands (Alphabet
+# 949,931 sh at "323,679"). So each filing's units are read from its own share
+# lines: in dollars, the median value per share is a real price ($10+ for any
+# portfolio); in thousands it is price/1000 (Baupost: 0.34). The date rule only
+# decides a filing with no share lines.
+THOUSANDS_BELOW_PER_SHARE = 1.0
+
+
+def _value_units(rows, filed_date):
+    """'thousands' or 'dollars' for one filing's raw <value> figures."""
+    ratios = sorted(r["value_usd"] / r["shares"] for r in rows
+                    if r["share_type"] == "SH" and r["value_usd"] and r["shares"])
+    if ratios:
+        return "thousands" if ratios[len(ratios) // 2] < THOUSANDS_BELOW_PER_SHARE else "dollars"
+    return "dollars" if (filed_date or "") >= DOLLAR_VALUES_FROM else "thousands"
+
+
+def filer_matches(expected, sec_name):
+    """True when the SEC-registered filer name contains the expected text."""
+    return expected.upper() in (sec_name or "").upper()
 
 
 def make_headers(host=None):
@@ -87,6 +129,11 @@ def get_with_backoff(url, headers=None):
                 wait = 30 * attempt
                 print(f"    429 rate limit. Waiting {wait}s.")
                 time.sleep(wait)
+            elif resp.status_code >= 500:
+                # EDGAR's archive throws occasional 502/504s; one cost Tiger Global a
+                # quarter on 2026-12-14. Retry before giving up.
+                print(f"    HTTP {resp.status_code} (attempt {attempt}): {url}")
+                time.sleep(5 * attempt)
             elif resp.status_code == 404:
                 return None
             else:
@@ -103,12 +150,13 @@ def cik_int(cik_str):
     return str(int(cik_str))
 
 
-def get_13f_filings(cik, max_filings):
-    """Return list of recent 13F-HR filing metadata for a CIK."""
+def get_filer(cik):
+    """Return (SEC-registered name, recent 13F-HR filings newest first) for a CIK.
+    Name is None when the submissions file could not be fetched."""
     url = f"{BASE_URL}/submissions/CIK{cik}.json"
     resp = get_with_backoff(url, headers=make_headers("data.sec.gov"))
     if not resp:
-        return []
+        return None, []
 
     data = resp.json()
     recent = data.get("filings", {}).get("recent", {})
@@ -116,14 +164,10 @@ def get_13f_filings(cik, max_filings):
     accession_nums = recent.get("accessionNumber", [])
     filed_dates = recent.get("filingDate", [])
 
-    filings = []
-    for form, accession, filed in zip(forms, accession_nums, filed_dates):
-        if form != "13F-HR":
-            continue
-        filings.append({"accession": accession, "filed_date": filed})
-        if len(filings) >= max_filings:
-            break
-    return filings
+    filings = [{"accession": accession, "filed_date": filed}
+               for form, accession, filed in zip(forms, accession_nums, filed_dates)
+               if form == "13F-HR"]
+    return data.get("name"), filings
 
 
 def get_filing_doc_names(cik, accession):
@@ -154,16 +198,18 @@ def fetch_info_table_xml(cik, accession):
     if not filenames:
         return None
 
-    # Prefer files with 'infotable' in name; fallback to any .xml not primary_doc.xml
+    # Prefer files with 'infotable' in name; fallback to any .xml not primary_doc.xml.
+    # Case-insensitive: Viking names its info table Q3202613F.XML.
     info_doc = None
     for name in filenames:
-        if name.endswith(".xml") and "infotable" in name.lower():
+        lname = name.lower()
+        if lname.endswith(".xml") and "infotable" in lname:
             info_doc = name
             break
     if not info_doc:
         for name in filenames:
             lname = name.lower()
-            if name.endswith(".xml") and "primary_doc" not in lname and "index" not in lname:
+            if lname.endswith(".xml") and "primary_doc" not in lname and "index" not in lname:
                 info_doc = name
                 break
 
@@ -178,10 +224,21 @@ def fetch_info_table_xml(cik, accession):
     return resp.text if resp else None
 
 
-def parse_13f_xml(xml_content, institution_name, cik, filed_date):
-    """Parse 13F-HR XML and return list of holding dicts."""
-    # Handle both old and new namespace formats
-    xml_content = xml_content.replace('xmlns=', 'xmlignore=')  # strip default namespace
+def _local(tag):
+    """Tag name without its namespace: '{http://...}infoTable' -> 'infoTable'."""
+    return tag.rsplit("}", 1)[-1]
+
+
+def parse_13f_xml(xml_content, institution_name, cik, filed_date, accession=None):
+    """Parse 13F-HR XML and return list of holding dicts, one per info-table line.
+
+    Matches tags by local name, so any namespace form parses: default
+    (xmlns="..."), or prefixed (<ns1:infoTable>, Bridgewater's form, which the
+    old default-namespace strip turned into zero rows). Fields are searched among
+    all descendants because shares and voting authority are nested
+    (shrsOrPrnAmt/sshPrnamt, votingAuthority/Sole). A filing can list one CUSIP
+    on many lines (Berkshire's AAPL: 12), so every line is kept with its line_no.
+    """
     try:
         root = ET.fromstring(xml_content)
     except ET.ParseError as exc:
@@ -189,15 +246,20 @@ def parse_13f_xml(xml_content, institution_name, cik, filed_date):
         return []
 
     rows = []
-    for info in root.iter("infoTable"):
+    for line_no, info in enumerate(el for el in root.iter() if _local(el.tag) == "infoTable"):
+        fields = {}
+        for el in info.iter():
+            name = _local(el.tag)
+            if name not in fields and el.text and el.text.strip():
+                fields[name] = el.text.strip()
+
         def txt(tag):
-            el = info.find(tag)
-            return el.text.strip() if el is not None and el.text else None
+            return fields.get(tag)
 
         value_raw = txt("value")
         shares_raw = txt("sshPrnamt")
         try:
-            value = float(value_raw) * 1000 if value_raw else None  # 13F values in thousands
+            value = float(value_raw) if value_raw else None  # raw; scaled below
         except (ValueError, TypeError):
             value = None
         try:
@@ -209,6 +271,8 @@ def parse_13f_xml(xml_content, institution_name, cik, filed_date):
             "institution":   institution_name,
             "cik":           cik,
             "filed_date":    filed_date,
+            "accession":     accession,
+            "line_no":       line_no,
             "company_name":  txt("nameOfIssuer"),
             "cusip":         txt("cusip"),
             "value_usd":     value,
@@ -220,18 +284,29 @@ def parse_13f_xml(xml_content, institution_name, cik, filed_date):
             "voting_authority_shared": txt("Shared"),
             "voting_authority_none": txt("None"),
         })
+
+    units = _value_units(rows, filed_date)
+    if units == "thousands" and (filed_date or "") >= DOLLAR_VALUES_FROM:
+        print(f"    {filed_date}: values reported in thousands despite the 2023 rule -- scaled")
+    for r in rows:
+        r["value_units"] = units
+        if units == "thousands" and r["value_usd"] is not None:
+            r["value_usd"] *= 1000
     return rows
 
 
 
 
-def main():
+def main(argv=None):
+    """Run the pipeline. Returns 1 when any filer is wrong or unreachable, has no
+    13F-HR filings, or has a filing that could not be fetched or parsed; the rows
+    that did land are still written."""
     parser = argparse.ArgumentParser(description="SEC 13F institutional holdings pipeline")
     parser.add_argument("--backfill", action="store_true",
                         help="Fetch last 12 quarters (~3 years)")
     parser.add_argument("--quarters", type=int, default=4,
                         help="Number of most recent quarters to fetch (default: 4)")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     now = datetime.datetime.utcnow()
     today_str = now.strftime("%Y%m%d")
@@ -245,13 +320,25 @@ def main():
     os.makedirs(BASE_DIR, exist_ok=True)
 
     all_rows = []
+    problems = []
     total = len(INSTITUTIONS)
 
-    for i, (name, cik) in enumerate(INSTITUTIONS.items(), 1):
+    for i, (name, (cik, expected)) in enumerate(INSTITUTIONS.items(), 1):
         print(f"[{i}/{total}] {name} (CIK {cik})...")
-        filings = get_13f_filings(cik, max_filings)
-        print(f"  Found {len(filings)} 13F-HR filings.")
+        sec_name, filings = get_filer(cik)
         time.sleep(REQUEST_INTERVAL)
+        if sec_name is None:
+            problems.append(f"{name}: SEC submissions not fetched")
+            continue
+        if not filer_matches(expected, sec_name):
+            print(f"  ! WRONG FILER: SEC registers CIK {cik} to {sec_name!r}, "
+                  f"expected {expected!r} -- skipped")
+            problems.append(f"{name}: CIK {cik} is {sec_name!r}")
+            continue
+        filings = filings[:max_filings]
+        print(f"  Found {len(filings)} 13F-HR filings.")
+        if not filings:
+            problems.append(f"{name}: no 13F-HR filings")
 
         for filing in filings:
             acc = filing["accession"]
@@ -259,21 +346,25 @@ def main():
 
             xml_content = fetch_info_table_xml(cik, acc)
             if not xml_content:
-                print(f"    Skipping {acc} — could not fetch info table")
+                print(f"    Skipping {acc} -- could not fetch info table")
+                problems.append(f"{name} {filed}: info table not fetched")
                 time.sleep(REQUEST_INTERVAL)
                 continue
 
-            rows = parse_13f_xml(xml_content, name, cik, filed)
+            rows = parse_13f_xml(xml_content, name, cik, filed, accession=acc)
             if rows:
                 all_rows.extend(rows)
                 print(f"    {filed}: {len(rows):,} holdings")
             else:
                 print(f"    {filed}: no holdings parsed (check XML format)")
+                problems.append(f"{name} {filed}: no holdings parsed")
             time.sleep(REQUEST_INTERVAL)
 
     if not all_rows:
         print("No institutional holding data fetched.")
-        return
+        for p in problems:
+            print(f"! FAIL: {p}")
+        return 1
 
     df = pd.DataFrame(all_rows)
     df["value_usd"] = pd.to_numeric(df["value_usd"], errors="coerce")
@@ -288,8 +379,14 @@ def main():
     print(f"\n-> {path}")
     print(f"   {len(df):,} holding records  |  {df['institution'].nunique()} institutions  "
           f"|  {df['filed_date'].nunique()} filing dates")
+    if problems:
+        print(f"\n! FAIL: {len(problems)} problem(s):")
+        for p in problems:
+            print(f"!   {p}")
+        return 1
     print("\n--- INSTITUTIONAL HOLDINGS PIPELINE COMPLETE ---")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

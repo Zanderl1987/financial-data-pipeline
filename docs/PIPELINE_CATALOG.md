@@ -67,7 +67,7 @@ chains are snapshot-only, hence accumulating `schwab_options` daily matters.
 | `finnhub_events_pipeline.py` | `earnings_calendar`, `insider_transactions`, `ipo_calendar` | Market-wide earnings calendar (1 call/run — date-range query, not per-symbol), per-symbol insider Form 3/4/5 filings, IPO calendar | `FINNHUB_API_KEY` |
 | `finnhub_expansion_pipeline.py` | (ESG, congressional trading, supply chain, insider sentiment, social sentiment, +more) | ~12 additional Finnhub categories: ESG scores, congressional trading, supply chain, insider/social sentiment | `FINNHUB_API_KEY` |
 | `finnhub_fundamentals_pipeline.py` | (earnings history, EPS/revenue estimates, ownership, splits, peers, executives, filing sentiment, transcripts, news sentiment) | ~10 more Finnhub categories layered on the above three | `FINNHUB_API_KEY` |
-| `institutional_pipeline.py` | `institutional_holdings` | SEC 13F-HR quarterly filings for a curated list of major institutional investors (via EDGAR EFTS, not Finnhub) | EDGAR_USER_AGENT |
+| `institutional_pipeline.py` | `institutional_holdings` | SEC 13F-HR quarterly filings for 20 major institutional filers (EDGAR submissions + archive, not Finnhub). One row per info-table line (`accession`, `line_no`); `value_usd` in dollars (filings before 2023-01-03 reported thousands and are scaled). Each CIK is checked against its SEC-registered name; exits 1 on a wrong filer or an unfetched/unparsed filing | EDGAR_USER_AGENT |
 
 ## Short interest & positioning
 
