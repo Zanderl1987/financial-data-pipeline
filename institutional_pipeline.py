@@ -150,23 +150,37 @@ def cik_int(cik_str):
     return str(int(cik_str))
 
 
-def get_filer(cik):
-    """Return (SEC-registered name, recent 13F-HR filings newest first) for a CIK.
-    Name is None when the submissions file could not be fetched."""
-    url = f"{BASE_URL}/submissions/CIK{cik}.json"
-    resp = get_with_backoff(url, headers=make_headers("data.sec.gov"))
+def _13f_hr(block):
+    """13F-HR filings, in the given order, from one columnar submissions block."""
+    return [{"accession": accession, "filed_date": filed}
+            for form, accession, filed in zip(block.get("form", []),
+                                              block.get("accessionNumber", []),
+                                              block.get("filingDate", []))
+            if form == "13F-HR"]
+
+
+def get_filer(cik, want=None):
+    """Return (SEC-registered name, 13F-HR filings newest first) for a CIK.
+    Name is None when the submissions file could not be fetched.
+
+    The submissions file's "recent" block holds only the latest ~1,000 filings of
+    any form. Busy filers fall out of it fast (FMR: four 13F-HRs, so a 14-quarter
+    rebuild on 2026-12-14 silently got four), so older pages are read while
+    fewer than `want` filings have been found."""
+    headers = make_headers("data.sec.gov")
+    resp = get_with_backoff(f"{BASE_URL}/submissions/CIK{cik}.json", headers=headers)
     if not resp:
         return None, []
 
     data = resp.json()
-    recent = data.get("filings", {}).get("recent", {})
-    forms = recent.get("form", [])
-    accession_nums = recent.get("accessionNumber", [])
-    filed_dates = recent.get("filingDate", [])
-
-    filings = [{"accession": accession, "filed_date": filed}
-               for form, accession, filed in zip(forms, accession_nums, filed_dates)
-               if form == "13F-HR"]
+    filings = _13f_hr(data.get("filings", {}).get("recent", {}))
+    for page in data.get("filings", {}).get("files", []):
+        if want is None or len(filings) >= want:
+            break
+        time.sleep(REQUEST_INTERVAL)
+        older = get_with_backoff(f"{BASE_URL}/submissions/{page['name']}", headers=headers)
+        if older:
+            filings.extend(_13f_hr(older.json()))
     return data.get("name"), filings
 
 
@@ -325,7 +339,7 @@ def main(argv=None):
 
     for i, (name, (cik, expected)) in enumerate(INSTITUTIONS.items(), 1):
         print(f"[{i}/{total}] {name} (CIK {cik})...")
-        sec_name, filings = get_filer(cik)
+        sec_name, filings = get_filer(cik, want=max_filings)
         time.sleep(REQUEST_INTERVAL)
         if sec_name is None:
             problems.append(f"{name}: SEC submissions not fetched")

@@ -229,7 +229,10 @@ KEYS: dict[str, list[str]] = {
     "earnings_calendar":      ["symbol", "date"],
     "ibkr_borrow_fee":       ["symbol", "date"],
     "insider_transactions":   ["id"],
-    "institutional_holdings": ["cik", "cusip", "filed_date", "put_call"],
+    # One row per 13F info-table line. (cik, cusip, filed_date, put_call) kept one
+    # of the lines a filing lists a CUSIP on (Berkshire's AAPL: 12). Raw rows from
+    # before 2026-12-14 have no accession/line_no; that history was rebuilt then.
+    "institutional_holdings": ["cik", "accession", "line_no"],
     "finnhub_recommendations":["symbol", "period"],
     "sec_ftd":                ["settlement_date", "cusip"],
     "finra_short_interest":   ["symbol", "settlement_date"],

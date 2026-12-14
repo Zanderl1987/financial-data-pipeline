@@ -588,3 +588,27 @@ class TestBackadjust:
         out = curated._drop_zero_bars("prices", df)
         assert list(out["symbol"]) == ["B", "C"]
 
+
+
+class TestInstitutionalHoldingsKey:
+    """A 13F filing can list one CUSIP on many lines (Berkshire's AAPL: 12, one per
+    sub-manager). The old key (cik, cusip, filed_date, put_call) kept one of them."""
+
+    @staticmethod
+    def _lines(fetched_at, values):
+        return pd.DataFrame({
+            "institution": "Berkshire Hathaway", "cik": "0001067983",
+            "filed_date": "2026-11-16", "accession": "0001193125-26-463399",
+            "line_no": list(range(len(values))), "cusip": "037833100",
+            "put_call": None, "value_usd": values, "fetched_at": fetched_at,
+        })
+
+    def test_repeated_cusip_lines_are_all_kept(self):
+        out = curated.dedup("institutional_holdings", self._lines("2026-12-14T03:00", [1.0, 2.0, 3.0]))
+        assert len(out) == 3
+
+    def test_refetched_filing_keeps_the_latest_version_of_each_line(self):
+        df = pd.concat([self._lines("2026-12-13T03:00", [1.0, 2.0]),
+                        self._lines("2026-12-14T03:00", [10.0, 20.0])])
+        out = curated.dedup("institutional_holdings", df)
+        assert sorted(out["value_usd"]) == [10.0, 20.0]

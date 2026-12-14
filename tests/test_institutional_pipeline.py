@@ -120,6 +120,38 @@ class TestRetry:
         assert resp is not None and resp.status_code == 200
 
 
+class TestOlderFilingPages:
+    def test_older_pages_are_read_until_enough_filings(self, monkeypatch):
+        # FMR files so many other forms that its "recent" block held only four
+        # 13F-HRs; a 14-quarter rebuild silently got four.
+        recent = {"name": "FMR LLC", "filings": {
+            "recent": {"form": ["13F-HR", "SC 13G"], "accessionNumber": ["a-4", "x"],
+                       "filingDate": ["2026-11-10", "2026-11-01"]},
+            "files": [{"name": "CIK0000315066-submissions-001.json"}]}}
+        page = {"form": ["13F-HR", "13F-HR/A", "13F-HR"], "accessionNumber": ["a-3", "y", "a-2"],
+                "filingDate": ["2026-08-12", "2026-08-01", "2026-05-13"]}
+        pages = {"CIK0000315066.json": recent, "CIK0000315066-submissions-001.json": page}
+        monkeypatch.setattr(ip, "get_with_backoff", lambda url, headers=None:
+                            types.SimpleNamespace(json=lambda: pages[url.rsplit("/", 1)[-1]]))
+        name, filings = ip.get_filer("0000315066", want=3)
+        assert name == "FMR LLC"
+        assert [f["accession"] for f in filings] == ["a-4", "a-3", "a-2"]
+
+    def test_older_pages_are_skipped_when_recent_suffices(self, monkeypatch):
+        calls = []
+        recent = {"name": "X", "filings": {
+            "recent": {"form": ["13F-HR"], "accessionNumber": ["a-1"], "filingDate": ["2026-11-10"]},
+            "files": [{"name": "CIKX-submissions-001.json"}]}}
+
+        def fake(url, headers=None):
+            calls.append(url)
+            return types.SimpleNamespace(json=lambda: recent)
+
+        monkeypatch.setattr(ip, "get_with_backoff", fake)
+        ip.get_filer("0000000001", want=1)
+        assert len(calls) == 1
+
+
 class TestFilerGuard:
     def test_every_institution_names_the_filer_it_expects(self):
         for name, (cik, expect) in ip.INSTITUTIONS.items():
@@ -144,7 +176,7 @@ class TestExitCode:
             "Two Sigma Investments": ("0001179392", "TWO SIGMA INVESTMENTS"),
         })
         filers = {"0001067983": self.GOOD, "0001179392": (filer_name, filings)}
-        monkeypatch.setattr(ip, "get_filer", lambda cik: filers[cik])
+        monkeypatch.setattr(ip, "get_filer", lambda cik, want=None: filers[cik])
         monkeypatch.setattr(ip, "fetch_info_table_xml",
                             lambda cik, acc: _xml() if cik == "0001067983" else xml)
         monkeypatch.setattr(ip, "BASE_DIR", str(tmp_path))
