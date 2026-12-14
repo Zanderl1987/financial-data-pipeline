@@ -397,20 +397,24 @@ PIPELINES: list[PipelineSpec] = [
         backfill_args=["--backfill"],
         timeout=1200,  # ~500 House PDFs to parse per run
     ),
-    PipelineSpec(
-        name="california_disclosures",
-        file="california_disclosures_pipeline.py",
-        desc="California legislature Form 700 schedules A-1/A-2/B/C/D/E (investments, business entities/trusts, real property, income/loans, gifts, travel payments) -- FPPC eRetrieval (keyless)",
-        stage=1,
-        tables=["california_disclosures", "california_disclosures_business",
-                "california_disclosures_property",
-                "california_disclosures_income_loans",
-                "california_disclosures_gifts",
-                "california_disclosures_travel_gifts"],
-        backfill_args=["--backfill", "--schedules", "a1", "a2", "b", "c", "d", "e"],
-        incremental_args=["--schedules", "a1", "a2", "b", "c", "d", "e"],
-        timeout=300,
-    ),
+    # california_disclosures UNWIRED 2026-12-14: since 2026-10-28 FPPC gates its
+    # search behind a proof-of-work puzzle and robots.txt disallows everything, so
+    # every nightly search failed while the step showed PASS. NO-GO, not a bug to
+    # work around; the six tables are frozen history. See the pipeline docstring.
+    # PipelineSpec(
+    #     name="california_disclosures",
+    #     file="california_disclosures_pipeline.py",
+    #     desc="California legislature Form 700 schedules A-1/A-2/B/C/D/E (investments, business entities/trusts, real property, income/loans, gifts, travel payments) -- FPPC eRetrieval (keyless)",
+    #     stage=1,
+    #     tables=["california_disclosures", "california_disclosures_business",
+    #             "california_disclosures_property",
+    #             "california_disclosures_income_loans",
+    #             "california_disclosures_gifts",
+    #             "california_disclosures_travel_gifts"],
+    #     backfill_args=["--backfill", "--schedules", "a1", "a2", "b", "c", "d", "e"],
+    #     incremental_args=["--schedules", "a1", "a2", "b", "c", "d", "e"],
+    #     timeout=300,
+    # ),
     PipelineSpec(
         name="patents",
         file="patents_pipeline.py",

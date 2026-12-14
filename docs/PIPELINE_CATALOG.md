@@ -74,7 +74,8 @@ chains are snapshot-only, hence accumulating `schwab_options` daily matters.
 | Pipeline | Tables | What it fetches | Key |
 |---|---|---|---|
 | `short_interest_pipeline.py` | `short_interest`, `finra_short_interest` | yfinance snapshot (default, daily-runnable: shares short, % float, days to cover) + FINRA biweekly Reg SHO short interest (`--source finra`, currently 403ing — see Known-broken) | — |
-| `congressional_trades_pipeline.py` | `congressional_trades` | US House/Senate stock trade disclosures via community-maintained S3 aggregators of official eFD/Clerk filings | — |
+| `congressional_trades_pipeline.py` | `congressional_trades` | US House/Senate STOCK Act periodic transaction reports, read from the official sources (House Clerk archive + Senate eFD); the community S3 aggregators it once used died 2026-08 | — |
+| `california_disclosures_pipeline.py` | `california_disclosures`, `_business`, `_property`, `_income_loans`, `_gifts`, `_travel_gifts` | **Unwired 2026-12-14, frozen history (filings through 2026-09).** California legislature Form 700 schedules from FPPC form700search. Since 2026-10-28 the site gates search behind a proof-of-work puzzle and robots.txt disallows all crawling: NO-GO | — |
 | `sec_ftd` (fails-to-deliver) | `sec_ftd` | SEC fails-to-deliver data (used by `analytics/short_interest.py ftd_pressure`) | — |
 
 ## News, sentiment & attention

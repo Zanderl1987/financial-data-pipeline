@@ -117,11 +117,36 @@ class TestFetchFilingIndex:
         filings = cdp.fetch_filing_index(session, "State Senate", 2024)
         assert len(filings) == 2
 
-    def test_malformed_response_returns_empty_after_retries(self):
+    def test_failed_search_returns_none_not_an_empty_list(self, monkeypatch):
+        # Since 2026-10-28 FPPC answers the search with an empty 403 (proof-of-work
+        # gate). Returning [] made that read as "no filings for 2026" and the
+        # nightly showed PASS for 48 days.
+        monkeypatch.setattr(cdp.time, "sleep", lambda s: None)
         session = _FakeSession([_FakeResponse("not json{{"),
                                  _FakeResponse("not json{{"),
                                  _FakeResponse("not json{{")])
+        assert cdp.fetch_filing_index(session, "State Senate", 2024) is None
+
+    def test_search_with_no_documents_returns_empty_list(self):
+        session = _FakeSession([_FakeResponse(json.dumps({"documents": []}))])
         assert cdp.fetch_filing_index(session, "State Senate", 2024) == []
+
+
+class TestFailedSearchExitCode:
+
+    def test_collect_year_reports_a_failed_search(self, monkeypatch):
+        monkeypatch.setattr(cdp, "fetch_filing_index", lambda *a: None)
+        assert cdp.collect_year(None, "senate", "State Senate", 2026,
+                                "incremental", "2026-12-14T03:00") is False
+
+    def test_main_exits_1_when_any_search_failed(self, monkeypatch):
+        calls = iter([True, False])
+        monkeypatch.setattr(cdp, "collect_year", lambda *a, **k: next(calls))
+        assert cdp.main(["--years", "2026"]) == 1
+
+    def test_main_exits_0_when_every_search_worked(self, monkeypatch):
+        monkeypatch.setattr(cdp, "collect_year", lambda *a, **k: True)
+        assert cdp.main(["--years", "2026"]) == 0
 
 
 # ── PDF fetch (session-cookie-bound download) ───────────────────────────────

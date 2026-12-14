@@ -387,6 +387,14 @@ IBES, so `probe()` before building a pipeline, per `data-source-vetting` §2.
 
 ## Known-broken / dead ends (don't re-attempt without a new angle)
 
+- **California Form 700 (FPPC form700search) -- closed to automation 2026-10-28.** Search
+  now needs a browser-solved proof-of-work ticket (`/Home/SearchTicket`), export carries a
+  honeypot, and robots.txt is `Disallow: /` (it was open when vetted 2026-09-01). NO-GO:
+  do not solve the puzzle or fake a browser. `california_disclosures` unwired 2026-12-14;
+  its six tables are frozen history. It showed PASS for 48 days because a failed search
+  returned `[]` ("no filings"); it now returns None and exits 1. Same lesson as VanEck /
+  Global X below: **"nothing found" and "could not look" must be different results.**
+
 - **ETF holdings sources (vetted 2026-11-13).** `securitiesdb.com` is dead: every URL,
   homepage included, 301-redirects to itself via Cloudflare; `etf_holdings_pipeline.py`
   failed nightly from 2026-10-02 and is unwired (table kept as frozen history). Its 58

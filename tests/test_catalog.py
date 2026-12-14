@@ -605,6 +605,15 @@ class TestNoOrphanedTables:
         # calling them 2026-12-14. Overview fields now land in yfinance_overview.
         "alpha_vantage_overview",
         "alpha_vantage_news_sentiment",
+        # Frozen history: FPPC closed form700search to automated access
+        # 2026-10-28 (proof-of-work search, robots.txt Disallow: /);
+        # california_disclosures unwired 2026-12-14.
+        "california_disclosures",
+        "california_disclosures_business",
+        "california_disclosures_property",
+        "california_disclosures_income_loans",
+        "california_disclosures_gifts",
+        "california_disclosures_travel_gifts",
         # Frozen history: options_chain_pipeline.py was unwired 2026-11-29,
         # duplicated by schwab_options full chains since 2026-10-01.
         "options_metrics",
