@@ -595,9 +595,6 @@ class TestNoOrphanedTables:
     NOT_PIPELINE_PRODUCED = {
         # written by event_backtest.py as a price cache, not fetched
         "yfinance_universe_prices",
-        # yfinance ag-futures OHLCV fetched by the backtester's AgProvider
-        # (external repo, C:\Users\zande), synced into storage/raw/agriculture
-        "agriculture",
         # Frozen history: its only source (securitiesdb.com) died 2026-10-02 and
         # the pipeline was unwired 2026-11-13. Its funds now land in
         # fund_holdings via issuer pipelines; see run_all.py's note.

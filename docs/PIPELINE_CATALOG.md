@@ -134,6 +134,7 @@ chains are snapshot-only, hence accumulating `schwab_options` daily matters.
 | `eia_petng_prices_pipeline.py` | `eia_petroleum_spot_prices`, `eia_petroleum_futures`, `eia_refiner_margins`, `eia_petroleum_supply_demand`, `eia_natural_gas_consumption` | Spot/futures petroleum prices, refiner margins, supply/demand balance, natgas consumption, LNG | `EIA_API_KEY` |
 | `metals_pipeline.py` | `metals_spot` | Gold/silver/platinum/palladium daily spot proxy (yfinance front-month futures GC=F/SI=F/PL=F/PA=F) + FRED base metals history | `FRED_API_KEY` (base metals only) |
 | `omkar_commodity_pipeline.py` | `omkar_commodity` | CME/NYMEX commodity futures — 30 commodities incl. lumber (100 queries/month free) | `OMKAR_API_KEY` |
+| `agriculture_pipeline.py` | `agriculture` | Daily OHLCV for 13 agricultural futures (grains, soy products, softs, livestock) from yfinance, 2015+. Refuses to write a close outside each commodity's plausible range (catches a wrong-ticker swap) | — |
 | `fao_pipeline.py` | `fao_production`, `fao_prices` | Global crop production quantities/area + producer prices (major crops: wheat, maize, rice, soy, cotton, sugar) | — |
 | `usda_pipeline.py` | `usda_crops`, `usda_fertilizers` | US crop production statistics + fertilizer prices (QuickStats API) | `USDA_NASS_API_KEY` (**currently 401ing, needs fresh key**) |
 | `usgs_minerals_pipeline.py` | `usgs_minerals` | Monthly/annual import-export volumes and production for cobalt, manganese, lithium, graphite, nickel, rare earths, iron & steel, helium | — |

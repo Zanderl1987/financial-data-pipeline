@@ -89,6 +89,14 @@ PIPELINES: list[PipelineSpec] = [
         backfill_args=["--backfill"],
     ),
     PipelineSpec(
+        name="agriculture",
+        file="agriculture_pipeline.py",
+        desc="yfinance agricultural futures OHLCV, 13 contracts (keyless)",
+        stage=1,
+        tables=["agriculture"],
+        backfill_args=["--backfill"],
+    ),
+    PipelineSpec(
         name="short_interest",
         file="short_interest_pipeline.py",
         desc="yfinance + FINRA Reg SHO + SEC fails-to-deliver",

@@ -25,6 +25,7 @@ PIPELINE_MODULES = [
     "yahoo_options_pipeline",
     "commodity_macro_pipeline",
     "futures_pipeline",
+    "agriculture_pipeline",
     "gas_price_pipeline",
     "options_chain_pipeline",
     "fundamentals_pipeline",
