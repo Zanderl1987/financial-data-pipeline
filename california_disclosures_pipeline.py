@@ -791,10 +791,17 @@ def _finalize(rows, fetched_at):
     df["row_index"] = df.groupby("index_id").cumcount()
     # A date after the statement was filed, or before 1900, is a misread digit run
     # (seen live: 2061-06-25 and 1122-09-10). Blank the date, keep the row.
-    filed = pd.to_datetime(df.get("filed_date"), errors="coerce")
+    # Compared as ISO strings (every date here comes from strftime("%Y-%m-%d")):
+    # pd.to_datetime turns a year before 1677 into NaT, and NaT fails every
+    # comparison, so 1122-09-10 slipped through when this compared timestamps.
+    no_filed = pd.Series(None, index=df.index, dtype=object)
+    filed = df["filed_date"] if "filed_date" in df else no_filed
     for col in ("acquired_date", "disposed_date"):
-        d = pd.to_datetime(df[col], errors="coerce")
-        df.loc[(d > filed) | (d < pd.Timestamp("1900-01-01")), col] = None
+        s = df[col]
+        present = s.notna()
+        too_late = present & filed.notna() & (s.astype(str) > filed.astype(str))
+        too_early = present & (s.astype(str) < "1900-01-01")
+        df.loc[too_late | too_early, col] = None
     df["date"] = df["acquired_date"].fillna(df["disposed_date"])
     return df
 

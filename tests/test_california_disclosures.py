@@ -597,6 +597,32 @@ class TestFinalize:
         assert df[df["index_id"] == "1"]["row_index"].tolist() == [0, 1]
         assert df[df["index_id"] == "2"]["row_index"].tolist() == [0]
 
+    def test_misread_dates_are_blanked_and_the_row_kept(self):
+        # Seen live 2026-12-13: digit runs read as 2061-06-25 and 1122-09-10.
+        rows = [
+            {"index_id": "1", "business_entity": "Future", "filed_date": "2024-03-01",
+             "acquired_date": "2061-06-25", "disposed_date": None},
+            {"index_id": "1", "business_entity": "Ancient", "filed_date": "2024-03-01",
+             "acquired_date": None, "disposed_date": "1122-09-10"},
+            {"index_id": "1", "business_entity": "Fine", "filed_date": "2024-03-01",
+             "acquired_date": "2024-02-10", "disposed_date": "2024-03-01"},
+        ]
+        df = cdp._finalize(rows, "2026-08-31T00:00:00").set_index("business_entity")
+        assert pd.isna(df.loc["Future", "acquired_date"]) and pd.isna(df.loc["Future", "date"])
+        assert pd.isna(df.loc["Ancient", "disposed_date"])
+        assert df.loc["Fine", "acquired_date"] == "2024-02-10"
+        assert df.loc["Fine", "disposed_date"] == "2024-03-01"  # filed the same day: kept
+        assert len(df) == 3
+
+    def test_without_a_filed_date_only_the_1900_floor_applies(self):
+        rows = [
+            {"index_id": "1", "business_entity": "Old", "acquired_date": "1122-09-10", "disposed_date": None},
+            {"index_id": "1", "business_entity": "Late", "acquired_date": "2061-06-25", "disposed_date": None},
+        ]
+        df = cdp._finalize(rows, "2026-08-31T00:00:00").set_index("business_entity")
+        assert pd.isna(df.loc["Old", "acquired_date"])
+        assert df.loc["Late", "acquired_date"] == "2061-06-25"
+
     def test_date_falls_back_to_disposed_when_acquired_missing(self):
         df = cdp._finalize(self._rows(), "2026-08-31T00:00:00")
         dates = dict(zip(df["business_entity"], df["date"]))
