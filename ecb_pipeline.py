@@ -6,11 +6,14 @@ Fetches Eurozone financial and monetary data from the ECB Data Portal API.
 Completely keyless — no API key required.
 
 Series collected:
-  Policy rates    ECB main refinancing rate, deposit facility rate, marginal lending rate
+  Policy rates    ECB main refinancing, deposit facility, marginal lending (daily)
   Interbank rates Euribor 1M, 3M, 6M, 12M (monthly)
   Exchange rates  EUR/USD, EUR/GBP, EUR/JPY, EUR/CHF, EUR/CNY (daily)
-  Inflation       HICP (Eurozone CPI) all-items and energy YoY (monthly)
-  Yield curve     Eurozone 2Y, 5Y, 10Y, 20Y AAA govt bond yields (monthly)
+  Inflation       HICP all items, energy, food, core YoY (monthly, HICP dataflow)
+  Yield curve     Eurozone 2Y, 5Y, 10Y, 20Y AAA govt bond yields (business daily)
+
+Exit code: 1 when any series is missing, unparsable, or stale (newest
+observation older than MAX_AGE_DAYS for its frequency).
 
 CLI:
   python ecb_pipeline.py             # last 5 years
@@ -24,6 +27,7 @@ import argparse
 import datetime
 import io
 import os
+import sys
 import time
 
 import pandas as pd
@@ -35,17 +39,29 @@ ECB_DIR         = os.path.join("storage", "raw", "ecb")
 REQUEST_INTERVAL = 1.0
 MAX_RETRIES     = 3
 
-# (flow, key, series_name, unit)
+# (flow, key, series_name, unit). The first key component is the frequency
+# (D daily, B business-daily, M monthly), which sets the staleness limit below.
+#
+# Fixed 2026-12-14 -- every one of these was silently wrong while the step PASSed:
+#   - the three key rates and Euribor 12M 404'd on every run and were never stored
+#     (key rates have no monthly series: D gives the rate in force each day; the
+#     codes are MRR_RT -- minimum bid rate before 2008-10, fixed rate after; MRR_FR
+#     starts 2008-10 -- and MLFR, not MLF_RT;
+#     Euribor 12M is EURIBOR1YD_, not EURIBOR12MD_);
+#   - HICP froze at 2025-12: the ECB moved it from the ICP dataflow to HICP
+#     (COICOP 2018, suffix 4D0) and the old keys still answer 200 with old data;
+#   - "HICP Energy YoY" was item 050000, which is furnishings and household
+#     equipment in both classifications. Energy is the NRGY00 special aggregate.
 SERIES = [
-    # ECB policy rates (monthly)
-    ("FM", "M.U2.EUR.4F.KR.MRR_FR.LEV",    "ECB Main Refinancing Rate",    "Percent per annum"),
-    ("FM", "M.U2.EUR.4F.KR.DFR.LEV",        "ECB Deposit Facility Rate",    "Percent per annum"),
-    ("FM", "M.U2.EUR.4F.KR.MLF_RT.LEV",     "ECB Marginal Lending Rate",    "Percent per annum"),
+    # ECB policy rates: the rate in force on each calendar day
+    ("FM", "D.U2.EUR.4F.KR.MRR_RT.LEV",    "ECB Main Refinancing Rate",    "Percent per annum"),
+    ("FM", "D.U2.EUR.4F.KR.DFR.LEV",        "ECB Deposit Facility Rate",    "Percent per annum"),
+    ("FM", "D.U2.EUR.4F.KR.MLFR.LEV",       "ECB Marginal Lending Rate",    "Percent per annum"),
     # Euribor (monthly average)
     ("FM", "M.U2.EUR.RT.MM.EURIBOR1MD_.HSTA",  "Euribor 1M",  "Percent per annum"),
     ("FM", "M.U2.EUR.RT.MM.EURIBOR3MD_.HSTA",  "Euribor 3M",  "Percent per annum"),
     ("FM", "M.U2.EUR.RT.MM.EURIBOR6MD_.HSTA",  "Euribor 6M",  "Percent per annum"),
-    ("FM", "M.U2.EUR.RT.MM.EURIBOR12MD_.HSTA", "Euribor 12M", "Percent per annum"),
+    ("FM", "M.U2.EUR.RT.MM.EURIBOR1YD_.HSTA",  "Euribor 12M", "Percent per annum"),
     # Eurozone govt bond yields — AAA-rated (monthly, yield curve model)
     ("YC", "B.U2.EUR.4F.G_N_A.SV_C_YM.SR_2Y",  "Eurozone AAA Govt Bond 2Y",  "Percent per annum"),
     ("YC", "B.U2.EUR.4F.G_N_A.SV_C_YM.SR_5Y",  "Eurozone AAA Govt Bond 5Y",  "Percent per annum"),
@@ -57,11 +73,33 @@ SERIES = [
     ("EXR", "D.JPY.EUR.SP00.A", "EUR/JPY Exchange Rate", "JPY per EUR"),
     ("EXR", "D.CHF.EUR.SP00.A", "EUR/CHF Exchange Rate", "CHF per EUR"),
     ("EXR", "D.CNY.EUR.SP00.A", "EUR/CNY Exchange Rate", "CNY per EUR"),
-    # HICP inflation (monthly, Eurozone)
-    ("ICP", "M.U2.N.000000.4.ANR", "HICP All Items YoY",  "Percent change"),
-    ("ICP", "M.U2.N.050000.4.ANR", "HICP Energy YoY",     "Percent change"),
-    ("ICP", "M.U2.N.010000.4.ANR", "HICP Food YoY",       "Percent change"),
+    # HICP inflation (monthly, euro area, annual rate of change)
+    ("HICP", "M.U2.N.000000.4D0.ANR", "HICP All Items YoY", "Percent change"),
+    ("HICP", "M.U2.N.NRGY00.4D0.ANR", "HICP Energy YoY",    "Percent change"),
+    ("HICP", "M.U2.N.010000.4D0.ANR", "HICP Food and Non-alcoholic Beverages YoY", "Percent change"),
+    ("HICP", "M.U2.N.XEF000.4D0.ANR", "HICP Core (ex Energy, Food, Alcohol, Tobacco) YoY", "Percent change"),
 ]
+
+# Newest observation older than this (days) means the series stopped updating.
+# Monthly: on 12-14 some HICP items still end at 10-01 (74 days) until the full
+# November release mid-December, so 100. Daily/business-daily: TARGET holidays.
+MAX_AGE_DAYS = {"D": 10, "B": 10, "M": 100, "Q": 200}
+
+
+def _today():
+    return datetime.datetime.utcnow().date()
+
+
+def stale_reason(freq, df, today):
+    """Why a series looks frozen, or None. `df` has ISO `date` strings."""
+    limit = MAX_AGE_DAYS.get(freq)
+    if limit is None or df.empty:
+        return None
+    newest = datetime.date.fromisoformat(max(df["date"]))
+    age = (today - newest).days
+    if age > limit:
+        return f"newest observation {newest} is {age} days old (limit {limit} for {freq})"
+    return None
 
 
 def _get_csv(flow, key, start_period):
@@ -136,11 +174,13 @@ def csv_to_df(csv_text, flow, key, series_name, unit, fetched_at):
     return pd.DataFrame(rows)
 
 
-def main():
+def main(argv=None):
+    """Returns 1 when any series is missing, unparsable or stale; the series that
+    did arrive are still written."""
     parser = argparse.ArgumentParser(description="ECB data portal pipeline (keyless)")
     parser.add_argument("--backfill", action="store_true",
                         help="Full history since 1999 (ECB launch)")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     now        = datetime.datetime.utcnow()
     today_str  = now.strftime("%Y%m%d")
@@ -152,24 +192,32 @@ def main():
     os.makedirs(ECB_DIR, exist_ok=True)
 
     all_frames = []
+    problems = []
+    today = _today()
     for flow, key, series_name, unit in SERIES:
         short_name = series_name[:45]
         print(f"  [{flow}/{key[:20]}...]  {short_name}")
         csv_text = _get_csv(flow, key, start)
         time.sleep(REQUEST_INTERVAL)
-        if csv_text:
-            df = csv_to_df(csv_text, flow, key, series_name, unit, fetched_at)
-            if not df.empty:
-                all_frames.append(df)
-                print(f"    {len(df):,} observations")
-            else:
-                print(f"    No data parsed")
-        else:
-            print(f"    Skipped (no data)")
+        if not csv_text:
+            print(f"    ! no data returned")
+            problems.append(f"{series_name}: no data returned ({flow}/{key})")
+            continue
+        df = csv_to_df(csv_text, flow, key, series_name, unit, fetched_at)
+        if df.empty:
+            print(f"    ! no data parsed")
+            problems.append(f"{series_name}: no data parsed ({flow}/{key})")
+            continue
+        all_frames.append(df)
+        print(f"    {len(df):,} observations")
+        reason = stale_reason(key.split(".", 1)[0], df, today)
+        if reason:
+            print(f"    ! STALE: {reason}")
+            problems.append(f"{series_name}: {reason}")
 
     if not all_frames:
-        print("\nNo data returned.")
-        return
+        print("\n! FAIL: no data returned.")
+        return 1
 
     combined = (
         pd.concat(all_frames, ignore_index=True)
@@ -180,8 +228,14 @@ def main():
 
     path = write_partitioned(combined, ECB_DIR, f"ecb_rates_{mode}_{today_str}.parquet")
     print(f"\n-> {path}  ({len(combined):,} rows, {combined['series_id'].nunique()} series)")
+    if problems:
+        print(f"\n! FAIL: {len(problems)} series problem(s):")
+        for p in problems:
+            print(f"!   {p}")
+        return 1
     print("\n--- ECB PIPELINE COMPLETE ---")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
