@@ -207,6 +207,7 @@ KEYS: dict[str, list[str]] = {
     # 38,372), so 11,394 bars were in curated twice. Newest fetch wins.
     "schwab_intraday":        ["symbol", "datetime", "freq_min"],
     "company_profile":        ["symbol"],            # snapshot table
+    "yfinance_overview":      ["symbol", "snapshot_date"],  # one row per symbol per day: keeps history
     "futures":                ["symbol", "date"],
     # Backtester AgProvider (external repo) — one OHLCV bar per symbol per day
     "agriculture":            ["symbol", "date"],

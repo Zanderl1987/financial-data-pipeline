@@ -1,14 +1,22 @@
 """
-Alpha Vantage Fundamentals Pipeline -- company overview, financial statements,
-and earnings history for DOW 30 companies.
+Alpha Vantage Fundamentals Pipeline -- earnings history, dividends, insider
+transactions and financial statements for DOW 30 companies.
 
 Free tier: 25 requests/day. A default (non-backfill) run is capped at
 --max-requests (20 by default) total Alpha Vantage requests, split across
-overview, earnings, earnings calendar, dividends, insider transactions,
-news sentiment, and top gainers/losers. Overview/earnings/dividends/insider
-each pull a small rotating subset of symbols per day (based on day-of-year)
-so the full DOW 30 universe is covered over successive daily runs instead of
-blowing the daily quota in one run.
+earnings, earnings calendar, dividends, insider transactions, and top
+gainers/losers. Earnings/dividends/insider each pull a small rotating subset
+of symbols per day (based on day-of-year) so the full DOW 30 universe is
+covered over successive daily runs instead of blowing the daily quota in one
+run.
+
+OVERVIEW and NEWS_SENTIMENT are no longer called: Alpha Vantage made both
+premium-only on 2026-10-07, and every call after that came back as a refusal
+while the run still reported OK. The alpha_vantage_overview and
+alpha_vantage_news_sentiment tables are frozen history; the overview fields
+now come from yfinance in company_profile_pipeline.py (yfinance_overview).
+A premium-only reply from any other endpoint makes the run exit 1, so a
+future paywall shows up as a failure instead of a quiet OK.
 
 --backfill fetches full financial statements (income statement, balance
 sheet, cash flow) for ALL symbols and is NOT capped by --max-requests --
@@ -23,7 +31,6 @@ CLI:
   python alpha_vantage_fundamentals_pipeline.py --backfill          # full available history (uncapped, slow)
 
 Output:
-  storage/raw/alpha_vantage/overview/
   storage/raw/alpha_vantage/income_statement/
   storage/raw/alpha_vantage/balance_sheet/
   storage/raw/alpha_vantage/cash_flow/
@@ -31,13 +38,13 @@ Output:
   storage/raw/alpha_vantage/earnings_calendar/
   storage/raw/alpha_vantage/dividends/
   storage/raw/alpha_vantage/insider_transactions/
-  storage/raw/alpha_vantage/news_sentiment/
   storage/raw/alpha_vantage/top_gainers_losers/
 """
 
 import argparse
 import datetime
 import os
+import sys
 import time
 
 import pandas as pd
@@ -65,10 +72,14 @@ DEFAULT_MAX_REQUESTS = 20
 # Per-section symbol counts for incremental (non-backfill) runs. These are
 # soft targets -- the RequestBudget below is the hard backstop that actually
 # guarantees the total never exceeds --max-requests.
-INCREMENTAL_OVERVIEW_N = 7
+# 7 + calendar 1 + 5 + 5 + gainers 1 = 19 of the 20 budgeted (the 8 calls
+# that went to OVERVIEW/NEWS_SENTIMENT before they went premium are here now).
 INCREMENTAL_EARNINGS_N = 7
-INCREMENTAL_DIVIDENDS_N = 2
-INCREMENTAL_INSIDER_N = 2
+INCREMENTAL_DIVIDENDS_N = 5
+INCREMENTAL_INSIDER_N = 5
+
+# Functions that answered "premium endpoint" this run (see get_with_backoff).
+PREMIUM_REFUSALS = []
 
 
 class RequestBudget:
@@ -135,6 +146,8 @@ def get_with_backoff(params):
                 continue
             if "Information" in data:
                 print(f"  Info: {data['Information']}")
+                if "premium endpoint" in str(data["Information"]).lower():
+                    PREMIUM_REFUSALS.append(params.get("function"))
                 return None
 
             return data
@@ -146,18 +159,6 @@ def get_with_backoff(params):
             print(f"  Error: {e}, retrying in {wait}s (attempt {attempt}/{MAX_RETRIES})")
             time.sleep(wait)
     return None
-
-
-def fetch_overview(symbol):
-    """Fetch company overview/summary."""
-    params = {"function": "OVERVIEW", "symbol": symbol}
-    data = get_with_backoff(params)
-    time.sleep(REQUEST_INTERVAL)
-    if not data or not data.get("Symbol"):
-        return pd.DataFrame()
-    df = pd.DataFrame([data])
-    df["fetched_at"] = datetime.datetime.utcnow().isoformat()
-    return df
 
 
 def fetch_financial_statement(function_name, symbol):
@@ -262,28 +263,6 @@ def fetch_insider_transactions(symbol):
     return df
 
 
-def fetch_news_sentiment(tickers=None, topics=None):
-    """Fetch market news and sentiment."""
-    params = {"function": "NEWS_SENTIMENT"}
-    if tickers:
-        params["tickers"] = ",".join(tickers)
-    if topics:
-        params["topics"] = ",".join(topics)
-
-    data = get_with_backoff(params)
-    time.sleep(REQUEST_INTERVAL)
-    if not data:
-        return pd.DataFrame()
-
-    rows = data.get("feed", [])
-    if not rows:
-        return pd.DataFrame()
-
-    df = pd.DataFrame(rows)
-    df["fetched_at"] = datetime.datetime.utcnow().isoformat()
-    return df
-
-
 def fetch_top_gainers_losers():
     """Fetch top gainers and losers."""
     params = {"function": "TOP_GAINERS_LOSERS"}
@@ -315,7 +294,8 @@ def run_pipeline(backfill=False, max_requests=DEFAULT_MAX_REQUESTS):
     if not AV_API_KEY:
         print("ERROR: ALPHA_VANTAGE_API_KEY not set in .env")
         print("Register at https://www.alphavantage.co/support/#api-key")
-        return
+        return 1
+    PREMIUM_REFUSALS.clear()
 
     symbols = get_dji_symbols()
     print(f"Processing {len(symbols)} DOW companies")
@@ -324,14 +304,14 @@ def run_pipeline(backfill=False, max_requests=DEFAULT_MAX_REQUESTS):
 
     if backfill:
         print("WARNING: --backfill fetches full financial statements for ALL symbols "
-              "in addition to overview/earnings/etc. This is NOT budget-capped and "
+              "in addition to earnings/dividends/etc. This is NOT budget-capped and "
               "vastly exceeds the 25 requests/day free-tier quota -- expect a "
               "multi-day runtime (or pace it manually across days) unless you have "
               "a paid Alpha Vantage tier.")
     else:
         print(f"Free tier: 25 requests/day. This run is capped at {max_requests} "
               f"total requests (use --max-requests to change, --backfill for full "
-              f"history). Overview/earnings/dividends/insider use a rotating daily "
+              f"history). Earnings/dividends/insider use a rotating daily "
               f"subset of symbols so full coverage accumulates over multiple days.")
 
     today = datetime.date.today().isoformat()
@@ -339,38 +319,15 @@ def run_pipeline(backfill=False, max_requests=DEFAULT_MAX_REQUESTS):
 
     # Symbol subsets: full universe for --backfill, small rotating subsets otherwise.
     if backfill:
-        overview_symbols = symbols
         earnings_symbols = symbols
         dividend_symbols = symbols
         insider_symbols = symbols
     else:
-        overview_symbols = get_rotating_subset(symbols, INCREMENTAL_OVERVIEW_N, offset=0)
         earnings_symbols = get_rotating_subset(symbols, INCREMENTAL_EARNINGS_N, offset=11)
         dividend_symbols = get_rotating_subset(symbols, INCREMENTAL_DIVIDENDS_N, offset=22)
         insider_symbols = get_rotating_subset(symbols, INCREMENTAL_INSIDER_N, offset=27)
 
-    # 1. Company Overview
-    print("\n--- Company Overview ---")
-    overview_dir = os.path.join(BASE_DIR, "overview")
-    os.makedirs(overview_dir, exist_ok=True)
-
-    all_overview = []
-    for symbol in overview_symbols:
-        if not budget.allow(f"overview:{symbol}"):
-            break
-        print(f"  Fetching overview for {symbol}...")
-        df = fetch_overview(symbol)
-        if not df.empty:
-            all_overview.append(df)
-            print(f"    OK")
-
-    if all_overview:
-        overview_df = pd.concat(all_overview, ignore_index=True)
-        filename = f"alpha_vantage_overview_{today_compact}.parquet"
-        write_partitioned(overview_df, overview_dir, filename)
-        print(f"  {len(overview_df)} company overviews for {today}")
-
-    # 2. Earnings History
+    # 1. Earnings History
     print("\n--- Earnings History ---")
     earnings_dir = os.path.join(BASE_DIR, "earnings")
     os.makedirs(earnings_dir, exist_ok=True)
@@ -391,7 +348,7 @@ def run_pipeline(backfill=False, max_requests=DEFAULT_MAX_REQUESTS):
         write_partitioned(earnings_df, earnings_dir, filename)
         print(f"  {len(earnings_df)} earnings records for {today}")
 
-    # 3. Earnings Calendar
+    # 2. Earnings Calendar
     print("\n--- Earnings Calendar ---")
     calendar_dir = os.path.join(BASE_DIR, "earnings_calendar")
     os.makedirs(calendar_dir, exist_ok=True)
@@ -404,7 +361,7 @@ def run_pipeline(backfill=False, max_requests=DEFAULT_MAX_REQUESTS):
             write_partitioned(cal_df, calendar_dir, filename)
             print(f"  {len(cal_df)} upcoming earnings dates")
 
-    # 4. Dividends
+    # 3. Dividends
     print("\n--- Dividends ---")
     div_dir = os.path.join(BASE_DIR, "dividends")
     os.makedirs(div_dir, exist_ok=True)
@@ -425,7 +382,7 @@ def run_pipeline(backfill=False, max_requests=DEFAULT_MAX_REQUESTS):
         write_partitioned(div_df, div_dir, filename)
         print(f"  {len(div_df)} dividend records for {today}")
 
-    # 5. Insider Transactions
+    # 4. Insider Transactions
     print("\n--- Insider Transactions ---")
     insider_dir = os.path.join(BASE_DIR, "insider_transactions")
     os.makedirs(insider_dir, exist_ok=True)
@@ -446,23 +403,7 @@ def run_pipeline(backfill=False, max_requests=DEFAULT_MAX_REQUESTS):
         write_partitioned(insider_df, insider_dir, filename)
         print(f"  {len(insider_df)} insider records for {today}")
 
-    # 6. News & Sentiment
-    print("\n--- News & Sentiment ---")
-    news_dir = os.path.join(BASE_DIR, "news_sentiment")
-    os.makedirs(news_dir, exist_ok=True)
-
-    if budget.allow("news_sentiment"):
-        print("  Fetching market news & sentiment...")
-        news_df = fetch_news_sentiment(
-            tickers=symbols[:5],
-            topics="earnings,financial_markets,economy_macro",
-        )
-        if not news_df.empty:
-            filename = f"alpha_vantage_news_sentiment_{today_compact}.parquet"
-            write_partitioned(news_df, news_dir, filename)
-            print(f"  {len(news_df)} news articles for {today}")
-
-    # 7. Top Gainers/Losers
+    # 5. Top Gainers/Losers
     print("\n--- Top Gainers/Losers ---")
     gainers_dir = os.path.join(BASE_DIR, "top_gainers_losers")
     os.makedirs(gainers_dir, exist_ok=True)
@@ -536,6 +477,12 @@ def run_pipeline(backfill=False, max_requests=DEFAULT_MAX_REQUESTS):
     print("NOTE: Free tier is 25 requests/day. Run --backfill separately, paced across days.")
     print("=" * 60)
 
+    if PREMIUM_REFUSALS:
+        names = ", ".join(sorted(set(PREMIUM_REFUSALS)))
+        print(f"! FAIL: premium-only on the free key, nothing fetched: {names}")
+        return 1
+    return 0
+
 
 def main():
     parser = argparse.ArgumentParser(description="Alpha Vantage Fundamentals Pipeline")
@@ -546,8 +493,8 @@ def main():
                         help=f"Max Alpha Vantage requests for a non-backfill run "
                              f"(default {DEFAULT_MAX_REQUESTS}; free tier is 25/day)")
     args = parser.parse_args()
-    run_pipeline(backfill=args.backfill, max_requests=args.max_requests)
+    return run_pipeline(backfill=args.backfill, max_requests=args.max_requests)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

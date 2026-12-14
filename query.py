@@ -352,6 +352,7 @@ CATALOG: dict[str, str] = {
     "finnhub_news":            _glob("finnhub/news/**/*.parquet"),
     # ── Company profile / description (yfinance, broad S&P 500 universe) ────
     "company_profile":         _glob("company_profile/**/*.parquet"),
+    "yfinance_overview":       _glob("yfinance_overview/**/yfinance_overview_*.parquet"),
     # ── Yahoo Finance deep market history (indices, futures, FX, rates) ──────
     "market_history":          _glob("yfinance/**/market_history_*.parquet"),
     # ── Yahoo Finance Russell 3000 universe (split-adjusted equity OHLCV) ────

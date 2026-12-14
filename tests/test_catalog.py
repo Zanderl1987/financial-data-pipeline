@@ -85,6 +85,7 @@ EXPECTED_TABLES = [
     # Finnhub fundamentals
     "finnhub_profile",
     "company_profile",
+    "yfinance_overview",
     "finnhub_quotes",
     "finnhub_metrics",
     "finnhub_recommendations",
@@ -599,6 +600,11 @@ class TestNoOrphanedTables:
         # the pipeline was unwired 2026-11-13. Its funds now land in
         # fund_holdings via issuer pipelines; see run_all.py's note.
         "etf_holdings",
+        # Frozen history: Alpha Vantage made OVERVIEW and NEWS_SENTIMENT
+        # premium-only on 2026-10-07 and alpha_vantage_fundamentals stopped
+        # calling them 2026-12-14. Overview fields now land in yfinance_overview.
+        "alpha_vantage_overview",
+        "alpha_vantage_news_sentiment",
         # Frozen history: options_chain_pipeline.py was unwired 2026-11-29,
         # duplicated by schwab_options full chains since 2026-10-01.
         "options_metrics",

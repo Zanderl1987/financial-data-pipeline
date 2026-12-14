@@ -738,9 +738,9 @@ PIPELINES: list[PipelineSpec] = [
     PipelineSpec(
         name="company_profile",
         file="company_profile_pipeline.py",
-        desc="Company business description, sector/industry, HQ, website (yfinance, keyless, broad S&P 500 universe)",
+        desc="Company description, sector/industry, HQ + daily valuation/fundamentals overview (yfinance, keyless, broad S&P 500 universe)",
         stage=1,
-        tables=["company_profile"],
+        tables=["company_profile", "yfinance_overview"],
         timeout=900,
     ),
     PipelineSpec(
@@ -823,9 +823,9 @@ PIPELINES: list[PipelineSpec] = [
     PipelineSpec(
         name="alpha_vantage_fundamentals",
         file="alpha_vantage_fundamentals_pipeline.py",
-        desc="Alpha Vantage fundamentals -- overview, statements, earnings, dividends, insider, news, movers",
+        desc="Alpha Vantage fundamentals -- statements, earnings, dividends, insider, movers",
         stage=1,
-        tables=['alpha_vantage_overview', 'alpha_vantage_income_statement', 'alpha_vantage_balance_sheet', 'alpha_vantage_cash_flow', 'alpha_vantage_earnings', 'alpha_vantage_earnings_calendar', 'alpha_vantage_dividends', 'alpha_vantage_insider_transactions', 'alpha_vantage_news_sentiment', 'alpha_vantage_top_gainers_losers'],
+        tables=['alpha_vantage_income_statement', 'alpha_vantage_balance_sheet', 'alpha_vantage_cash_flow', 'alpha_vantage_earnings', 'alpha_vantage_earnings_calendar', 'alpha_vantage_dividends', 'alpha_vantage_insider_transactions', 'alpha_vantage_top_gainers_losers'],
         requires_env=['ALPHA_VANTAGE_API_KEY'],
         backfill_args=['--backfill'],
         timeout=900,

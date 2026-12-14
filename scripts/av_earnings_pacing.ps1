@@ -34,8 +34,15 @@ $exit = $LASTEXITCODE
 $summaryLine = (Select-String -Path $report -Pattern "request\(s\) used" | Select-Object -Last 1).Line
 if (-not $summaryLine) { $summaryLine = "no summary line - pipeline crashed? (exit=$exit)" }
 $rateLimited = (Select-String -Path $report -Pattern "standard API rate limit is 25 requests per day" -Quiet)
+# Exit 1 with this line = an endpoint went premium-only (OVERVIEW and NEWS_SENTIMENT did on
+# 2026-10-07 and burned 8 calls a day unnoticed until 2026-12-14). Drop it from the pipeline.
+$premiumLine = (Select-String -Path $report -Pattern "premium-only on the free key" | Select-Object -Last 1).Line
 
-if ($exit -ne 0) {
+if ($premiumLine) {
+    $status = "PREMIUM"
+    "AV earnings pacing run on $stamp asked for an endpoint that is premium-only on the free key.`n$premiumLine`nRemove that call from alpha_vantage_fundamentals_pipeline.py (it spends quota and returns nothing).`nFull report: $report" |
+        Out-File $flag -Encoding utf8
+} elseif ($exit -ne 0) {
     $status = "FAIL"
     "AV earnings pacing run CRASHED on $stamp (exit=$exit).`n$summaryLine`nFull report: $report" |
         Out-File $flag -Encoding utf8
