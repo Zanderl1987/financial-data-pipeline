@@ -612,3 +612,18 @@ class TestInstitutionalHoldingsKey:
                         self._lines("2026-12-14T03:00", [10.0, 20.0])])
         out = curated.dedup("institutional_holdings", df)
         assert sorted(out["value_usd"]) == [10.0, 20.0]
+
+
+class TestEcbRatesKey:
+    """ecb_rates had no key, so curated fell back to whole-row dedup: a revised
+    value (Euribor monthly averages, HICP) would have kept both versions."""
+
+    def test_revised_value_replaces_the_old_one(self):
+        df = pd.DataFrame({
+            "series_id": ["HICP/M.U2.N.000000.4D0.ANR"] * 2, "series_name": "HICP All Items YoY",
+            "flow": "HICP", "key": "M.U2.N.000000.4D0.ANR", "date": "2026-11-01",
+            "value": [3.6, 3.7], "unit": "Percent change",
+            "fetched_at": ["2026-12-02T03:00", "2026-12-17T03:00"],
+        })
+        out = curated.dedup("ecb_rates", df)
+        assert list(out["value"]) == [3.7]

@@ -233,6 +233,9 @@ KEYS: dict[str, list[str]] = {
     # of the lines a filing lists a CUSIP on (Berkshire's AAPL: 12). Raw rows from
     # before 2026-12-14 have no accession/line_no; that history was rebuilt then.
     "institutional_holdings": ["cik", "accession", "line_no"],
+    # One value per series per period; a revision replaces the old value
+    # (before 2026-12-14 there was no key, so both versions would have been kept).
+    "ecb_rates":              ["series_id", "date"],
     "finnhub_recommendations":["symbol", "period"],
     "sec_ftd":                ["settlement_date", "cusip"],
     "finra_short_interest":   ["symbol", "settlement_date"],
