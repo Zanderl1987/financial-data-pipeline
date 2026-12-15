@@ -299,6 +299,69 @@ def _qa_env(monkeypatch):
         os.path.dirname(os.path.abspath(__file__)), "test_tokens_db_never.db"))
 
 
+class _ValidTokenClient:
+    """
+    schwabdev with a refresh token that still has more than ~1h left: the
+    constructor asks for no login at all (tokens.py update_tokens only calls
+    _update_refresh_token under the 60.5-min threshold). Only a forced refresh
+    runs the auth callback.
+    """
+    def __init__(self, **kw):
+        self.call_on_auth = kw["call_on_auth"]
+        self.forced = []
+
+    def update_tokens(self, force_access_token=False, force_refresh_token=False):
+        self.forced.append(force_refresh_token)
+        if force_refresh_token:
+            self.call_on_auth("https://api.schwabapi.com/v1/oauth/authorize")
+        return force_refresh_token
+
+
+def test_still_valid_token_forces_a_fresh_login(reauth, monkeypatch, _qa_env):
+    """
+    The reminder fires up to 48h before expiry. Back then schwabdev saw a
+    still-valid token, never opened a browser, and the script failed with
+    "refresh token did not change" (2026-12-15). A run of this script must
+    always end in a new login.
+    """
+    asked = []
+    monkeypatch.setattr(reauth.schwabdev, "Client", _ValidTokenClient)
+
+    client = reauth._build_client("https://127.0.0.1:8182",
+                                  lambda url: asked.append(url) or "redirect")
+
+    assert client.forced == [True]
+    assert asked == ["https://api.schwabapi.com/v1/oauth/authorize"]
+
+
+def test_login_during_construction_is_not_repeated(reauth, monkeypatch, _qa_env):
+    """An expired token already logs in inside the constructor; don't ask twice."""
+    asked = []
+
+    class _ExpiredTokenClient(_ValidTokenClient):
+        def __init__(self, **kw):
+            super().__init__(**kw)
+            self.call_on_auth("https://api.schwabapi.com/v1/oauth/authorize")
+
+    monkeypatch.setattr(reauth.schwabdev, "Client", _ExpiredTokenClient)
+    client = reauth._build_client("https://127.0.0.1:8182",
+                                  lambda url: asked.append(url) or "redirect")
+
+    assert client.forced == []
+    assert len(asked) == 1
+
+
+def test_paste_flow_also_forces_a_login(reauth, monkeypatch, _qa_env):
+    """--paste must not hand schwabdev call_on_auth=None, or a valid token skips it too."""
+    monkeypatch.setattr(reauth.schwabdev, "Client", _ValidTokenClient)
+    monkeypatch.setattr(reauth.webbrowser, "open", lambda url: True)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "https://127.0.0.1:8182/?code=X")
+
+    client = reauth._authorize_by_paste("https://127.0.0.1:8182")
+
+    assert client.forced == [True]
+
+
 def test_rejected_exchange_is_translated_not_a_bool_error(reauth, monkeypatch,
                                                           _qa_env):
     """

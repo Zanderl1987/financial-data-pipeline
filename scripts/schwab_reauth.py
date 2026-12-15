@@ -457,8 +457,17 @@ def _authorize_by_paste(callback_url: str) -> "schwabdev.Client":
     print("from the address bar (it will look like an error page -- that is normal)")
     print("and paste it at the prompt. The code expires in ~30s.")
     print("-" * 70)
+
+    def paste_on_auth(auth_url: str) -> str:
+        print(f"[open] {auth_url}")
+        try:
+            webbrowser.open(auth_url)
+        except Exception:
+            print("Could not open a browser automatically -- open the url above.")
+        return input("Paste the full redirect url: ").strip()
+
     try:
-        return _build_client(callback_url, None)
+        return _build_client(callback_url, paste_on_auth)
     except EOFError as exc:
         # isatty() can report a terminal in environments (Git Bash, agent
         # sessions, some IDE consoles) where the read still hits EOF at once.
@@ -482,15 +491,27 @@ _SCHWABDEV_TOKEN_BOOL_BUG = "'bool' object has no attribute 'get'"
 
 
 def _build_client(callback_url: str, call_on_auth) -> "schwabdev.Client":
+    asked = []
+
+    def on_auth(auth_url: str) -> str:
+        asked.append(auth_url)
+        return call_on_auth(auth_url)
+
     try:
-        return schwabdev.Client(
+        client = schwabdev.Client(
             app_key=os.environ["SCHWAB_API_KEY"],
             app_secret=os.environ["SCHWAB_APP_SECRET"],
             callback_url=callback_url,
             tokens_db=os.environ.get("SCHWAB_TOKEN_PATH", "tokens.db"),
-            open_browser_for_auth=call_on_auth is None,
-            call_on_auth=call_on_auth,
+            open_browser_for_auth=False,
+            call_on_auth=on_auth,
         )
+        # schwabdev asks for a login only when the refresh token has under ~1h
+        # left. The reminder fires up to 48h early, so force one: a run of this
+        # script must always end in a new login (2026-12-15: no browser opened).
+        if not asked:
+            client.update_tokens(force_refresh_token=True)
+        return client
     except KeyError as exc:
         raise _AuthAborted(f"{exc} is not set in .env", code=2) from exc
     except AttributeError as exc:
