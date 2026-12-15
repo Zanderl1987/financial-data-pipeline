@@ -346,3 +346,36 @@ def test_locked_tokens_db_is_translated(reauth, monkeypatch, _qa_env):
     assert exc.value.code == 2
     assert "locked" in str(exc.value)
     assert "kill it" in str(exc.value).lower()
+
+
+# -- the cloud copy of the token (universe-prices.yml reads it from a repo secret) -------------
+
+def test_push_cloud_token_sends_the_store_over_stdin_not_argv(reauth, tmp_path):
+    import base64
+    from types import SimpleNamespace
+
+    store = tmp_path / "tokens.db"
+    store.write_bytes(b"\x00secret-bytes")
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append((cmd, kw))
+        return SimpleNamespace(returncode=0)
+
+    ok, detail = reauth.push_cloud_token(str(store), run=fake_run)
+    assert ok and "SCHWAB_TOKENS_DB" in detail
+    cmd, kw = calls[0]
+    assert cmd[:4] == ["gh", "secret", "set", "SCHWAB_TOKENS_DB"]
+    assert base64.b64decode(kw["input"]) == b"\x00secret-bytes"
+    assert not any("secret-bytes" in part or kw["input"] in part for part in cmd)
+
+
+def test_push_cloud_token_reports_failure_without_raising(reauth, tmp_path):
+    from types import SimpleNamespace
+
+    store = tmp_path / "tokens.db"
+    store.write_bytes(b"x")
+    ok, detail = reauth.push_cloud_token(str(store), run=lambda cmd, **kw: SimpleNamespace(returncode=1))
+    assert not ok and "FAILED" in detail
+    ok, _ = reauth.push_cloud_token(str(tmp_path / "missing.db"))
+    assert not ok

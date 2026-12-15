@@ -59,6 +59,7 @@ import shutil
 import socket
 import sqlite3
 import ssl
+import subprocess
 import sys
 import tempfile
 import threading
@@ -347,8 +348,38 @@ def main() -> int:
         return 1
 
     print("Live check:   OK (quote request succeeded)")
+    ok, detail = push_cloud_token(path)
+    print(f"Cloud copy:   {detail}")
+    if not ok:
+        print("\nWARNING: the PC is renewed, but the GitHub universe-prices job still has the old "
+              "token and will fail once it expires. Fix gh's login and run this again.", file=sys.stderr)
     print("\nSUCCESS -- the Schwab pipelines can run now.")
     return 0
+
+
+# The universe-prices GitHub workflow reads the token store from this repo secret.
+CLOUD_REPO = "Zanderl1987/financial-data-pipeline"
+CLOUD_SECRET = "SCHWAB_TOKENS_DB"
+
+
+def push_cloud_token(path: str, run=subprocess.run) -> tuple[bool, str]:
+    """Copy the token store to the GitHub secret the cloud price job uses.
+
+    The value goes over stdin, never argv (argv shows up in process listings).
+    Returns (ok, one-line detail); never raises.
+    """
+    import base64
+
+    try:
+        with open(path, "rb") as f:
+            encoded = base64.b64encode(f.read()).decode("ascii")
+        done = run(["gh", "secret", "set", CLOUD_SECRET, "-R", CLOUD_REPO],
+                   input=encoded, text=True, capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, f"FAILED to update GitHub secret {CLOUD_SECRET}: {type(exc).__name__}"
+    if done.returncode != 0:
+        return False, f"FAILED to update GitHub secret {CLOUD_SECRET} (gh exit {done.returncode})"
+    return True, f"updated GitHub secret {CLOUD_SECRET} on {CLOUD_REPO}"
 
 
 class _AuthAborted(Exception):

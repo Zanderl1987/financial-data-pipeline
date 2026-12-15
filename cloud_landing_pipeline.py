@@ -10,6 +10,12 @@ overwritten, so reruns are safe.
 It also fails when the cloud collect has gone quiet: no upload to raw/ for STALE_AFTER means
 the cloud job is broken, and those tables would go stale with nothing else saying so.
 
+The universe price job (universe-prices.yml, Schwab) lands its files here too, under
+raw/prices/. They are not in this spec's `tables`: the nightly run's own `prices` pipeline
+rebuilds curated `prices` after this copies them in, so listing it here would only add a
+second ~47M-row rebuild to the morning run. This fails when that job has had no complete run
+for cloud_jobs.UNIVERSE_STALE_AFTER.
+
 Outputs:
   storage/raw/<path under raw/ in the landing dataset>
 
@@ -57,6 +63,19 @@ def staleness_problem(last: datetime.datetime | None, now: datetime.datetime) ->
     return None
 
 
+def universe_staleness_problem(repo_files: list[str], now: datetime.datetime) -> str | None:
+    """Why the universe price job (universe-prices.yml) looks broken, or None if it is fine."""
+    if now < cloud_jobs.UNIVERSE_FIRST_RUN + cloud_jobs.UNIVERSE_STALE_AFTER:
+        return None  # the first scheduled cloud run hasn't had its chance yet
+    last = cloud_jobs.last_complete_universe_run(repo_files, "raw")
+    if last is None:
+        return "the universe-prices job has never completed a run"
+    if now - last > cloud_jobs.UNIVERSE_STALE_AFTER:
+        return (f"the last complete universe-prices run started {last:%Y-%m-%d %H:%M} UTC, "
+                f"over {cloud_jobs.UNIVERSE_STALE_AFTER.days} days ago")
+    return None
+
+
 def copy_new(paths: list[str], raw_dir: Path, download) -> int:
     """Download each landing path and copy it into raw_dir. Returns the count copied."""
     for f in paths:
@@ -88,14 +107,18 @@ def main() -> int:
     else:
         copy_new(todo, RAW, lambda f: hf_hub_download(repo, f, repo_type="dataset"))
 
-    problem = staleness_problem(
-        last_raw_upload(api.list_repo_commits(repo, repo_type="dataset")),
-        datetime.datetime.now(datetime.timezone.utc),
-    )
+    now = datetime.datetime.now(datetime.timezone.utc)
+    failed = False
+    problem = staleness_problem(last_raw_upload(api.list_repo_commits(repo, repo_type="dataset")), now)
     if problem:
         print(f"FAIL: {problem}. Check the cloud-collect workflow in GitHub Actions.")
-        return 1
-    return 0
+        failed = True
+    problem = universe_staleness_problem(files, now)
+    if problem:
+        print(f"FAIL: {problem}. Check the universe-prices workflow in GitHub Actions "
+              "(a Schwab login that lapsed is the usual cause: scripts/schwab_reauth.py).")
+        failed = True
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

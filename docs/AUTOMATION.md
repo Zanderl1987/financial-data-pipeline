@@ -123,13 +123,11 @@ Set up 2026-07-06 (by Claude, with Zander's approval).
   pipeline-explorer scan **by design**; that is the cost of the quota decision, not a fault.
 - **Failure signal:** `DAILY_PIPELINES_FAIL.txt` at repo root, naming the failed pipelines and
   the archived report. Auto-clears on the next clean run.
-- **Note — there are now three full HuggingFace syncs per day.** `run_all.py` syncs the whole
-  curated snapshot at the end of every run, and `SchwabUniverseIncrementalPrices` calls
-  `upload_huggingface.py` directly, so the snapshot uploads at ~02:15 (universe job), ~06:00
-  (this job) and ~09:00 (accumulators). Nothing is lost, but if bandwidth matters the ones to
-  drop are the 02:15 and 09:00 uploads — this job carries by far the most new data. Note also
-  that if the 22:00 universe job overruns past 03:00 the two overlap; `MultipleInstances` only
-  protects a task from *itself*, not from a different task touching the same curated tree.
+- **HuggingFace syncs:** `run_all.py` syncs the whole curated snapshot at the end of every
+  run, so twice a day (this job and the accumulators). The third, from the PC's universe price
+  job, ended when that job moved to GitHub Actions on 2026-12-14 (see "universe-prices"):
+  this job now pulls the universe files in through `cloud_landing` and its `prices` pipeline
+  rebuilds and publishes curated `prices`.
 
 ## HuggingFace dataset sync (`run_all.py`)
 
@@ -206,7 +204,14 @@ failure, so it will not trigger `DAILY_ACCUMULATOR_FAIL.txt` on its own.
   snapshot.json/actual row-count mismatch). Any future Claude session should check for
   that file. Auto-clears on the next clean run.
 
-## SchwabUniverseIncrementalPrices (Windows Scheduled Task)
+## SchwabUniverseIncrementalPrices (Windows Scheduled Task) — DISABLED 2026-12-14
+
+**Replaced by the `universe-prices` GitHub workflow (below).** The task kept the PC busy for
+~7 hours every evening (7 PM to 2 AM by 2026-12-13), and was killed twice in three nights
+(`0x40010004`) when the PC was in use. It is disabled, not deleted, and
+`scripts\universe_prices.ps1` still works for a manual run on the PC. Don't re-enable it
+while the cloud job runs: both would fetch, which is harmless (curated dedups on
+`symbol, date`) but doubles the Schwab traffic. What follows describes the old task.
 
 - **What:** runs `scripts\universe_prices.ps1` daily at **8:00 PM**. Keeps the full-universe
   `prices` table current. The 27,759-symbol `schwab_universe_backfill.py` full-history pull is
@@ -276,6 +281,39 @@ leave a permanent hole in snapshot-only tables. The list lives in `cloud_jobs.py
   accumulators `--only` list; `tests/test_cloud_jobs.py` checks both.
 - **`scripts/cloud_collect.py` refuses to run if `storage/raw/` already holds Parquet**: on
   this PC it would upload and then delete the whole store. Test it in a fresh worktree.
+
+## universe-prices (GitHub Actions, Schwab) — since 2026-12-14
+
+The daily-bar catch-up for the ~27.7k-symbol universe, moved off the PC (see the disabled
+SchwabUniverseIncrementalPrices above). The one Schwab job in the cloud.
+
+- **Cloud side:** `.github/workflows/universe-prices.yml`, Mon-Fri 22:30 UTC (5:30 PM ET,
+  after the close). `plan` computes the window: days since the newest *complete* run + 7,
+  at least 14, as the PC script did. Then three shards (`cloud_jobs.UNIVERSE_SHARDS`) run
+  one after another, each `scripts/cloud_universe_prices.py run`, which runs
+  `schwab_universe_backfill.py --incremental --shard K/3` on an interleaved third of the
+  universe (~2.3 h each; GitHub stops a job at 6 h, and one pass took ~7 h). Each shard
+  uploads its Parquet to `fdp-cloud-landing` under `raw/prices/...` and records
+  `runs/universe_prices/raw/<stamp>/shard<K>of3-<ok|fail>.json`. File names carry the run id
+  and shard (`prices_incr_gh<run>s<K>_batch...`), so they never collide with the PC's
+  files or another run's. `universe_known_empty.json` (committed) lists the 1,614 symbols
+  Schwab has no data for at all, so they're skipped.
+- **Schwab token:** repo secret `SCHWAB_TOKENS_DB` = base64 of the PC's `tokens.db`, plus
+  `SCHWAB_API_KEY` / `SCHWAB_APP_SECRET`. `scripts\schwab_reauth.py` pushes the new store to
+  the secret with `gh secret set` after every successful weekly login, and says so (or
+  warns). If that step fails, the cloud job fails at its preflight once the old token
+  expires; re-run the reauth after fixing `gh auth`.
+- **PC side:** nothing runs the fetch here any more. `cloud_landing` copies the files at the
+  start of the 2 AM nightly run (and the accumulators run), and the nightly `prices`
+  pipeline's curated rebuild and HF sync publish them. `cloud_landing` FAILS when no run has
+  completed for 4 days (the job skips weekends), so a lapsed token or a broken workflow
+  shows up in the nightly report.
+- **Triggers:** GitHub's schedule (often hours late), plus `workflow_dispatch` from the
+  dashboard's dispatchers (pipeline-dashboard `scripts/dispatch_workflows.ps1`,
+  `sql/dispatch_cron.sql`). The `gate` job skips a raw run when an earlier raw run that UTC
+  day finished all three shards; a failed run doesn't block a retry.
+- **Manual test run:** Actions -> universe-prices -> Run workflow, folder `test`, e.g. 20
+  symbols per shard. The PC never pulls `test/`.
 
 ## ClaudeAuto-SchwabReauthReminder (Windows Scheduled Task)
 

@@ -133,3 +133,118 @@ def test_collect_refuses_a_store_that_already_holds_parquet(collect, tmp_path, m
 def test_collect_reports_a_missing_secret_as_failure(collect, monkeypatch):
     monkeypatch.delenv("FINNHUB_API_KEY", raising=False)
     assert collect.run_one("finnhub_events").startswith("FAIL (missing secret FINNHUB_API_KEY")
+
+
+# -- universe price job (universe-prices.yml, scripts/cloud_universe_prices.py) ---------------
+
+UNIVERSE_WORKFLOW = (ROOT / ".github/workflows/universe-prices.yml").read_text(encoding="utf-8")
+
+
+@pytest.fixture
+def universe():
+    spec = importlib.util.spec_from_file_location("cloud_universe_prices", ROOT / "scripts/cloud_universe_prices.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_shards_cover_the_universe_once():
+    import schwab_universe_backfill as b
+
+    symbols = [f"S{i}" for i in range(101)]
+    n = cloud_jobs.UNIVERSE_SHARDS
+    parts = [b.shard_symbols(symbols, f"{k}/{n}") for k in range(1, n + 1)]
+    assert sorted(s for p in parts for s in p) == sorted(symbols)
+    assert max(map(len, parts)) - min(map(len, parts)) <= 1
+    assert b.shard_symbols(symbols, None) == symbols
+    with pytest.raises(ValueError):
+        b.shard_symbols(symbols, "4/3")
+
+
+def test_workflow_matrix_and_gate_match_the_shard_count():
+    shards = re.search(r"shard: \[([\d, ]+)\]", UNIVERSE_WORKFLOW).group(1)
+    assert [int(s) for s in shards.split(",")] == list(range(1, cloud_jobs.UNIVERSE_SHARDS + 1))
+    assert f'"$ok" -ge {cloud_jobs.UNIVERSE_SHARDS}' in UNIVERSE_WORKFLOW
+    assert "max-parallel: 1" in UNIVERSE_WORKFLOW
+
+
+def test_universe_workflow_passes_the_schwab_and_hf_secrets():
+    passed = set(re.findall(r"secrets\.(\w+)", UNIVERSE_WORKFLOW))
+    assert {"SCHWAB_API_KEY", "SCHWAB_APP_SECRET", "SCHWAB_TOKENS_DB", "HF_TOKEN"} <= passed
+    assert SPECS["prices"].requires_env == ["SCHWAB_API_KEY", "SCHWAB_APP_SECRET"]
+
+
+def _shard(stamp, k, result="ok", prefix="raw", n=3):
+    return f"runs/universe_prices/{prefix}/{stamp}/shard{k}of{n}-{result}.json"
+
+
+def test_last_complete_run_needs_every_shard_ok_in_raw():
+    a, b, c = "2026-12-15T223000Z", "2026-12-16T223000Z", "2026-12-17T223000Z"
+    files = [_shard(a, k) for k in (1, 2, 3)]                        # complete
+    files += [_shard(b, 1), _shard(b, 2), _shard(b, 3, "fail")]      # one shard failed
+    files += [_shard(c, k, prefix="test") for k in (1, 2, 3)]        # test run
+    files += ["raw/prices/year=2026/month=12/x.parquet", "runs/2026-12-16T110000Z.json"]
+    assert cloud_jobs.last_complete_universe_run(files) == cloud_jobs.parse_universe_stamp(a)
+    assert cloud_jobs.last_complete_universe_run(files[3:6]) is None
+
+
+def test_window_reaches_back_past_the_last_complete_run():
+    last = datetime.datetime(2026, 12, 1, 22, 30, tzinfo=UTC)
+    now = datetime.datetime(2026, 12, 15, 22, 30, tzinfo=UTC)
+    assert cloud_jobs.universe_window_days(last, now) == 14 + cloud_jobs.UNIVERSE_OVERLAP_DAYS
+    assert cloud_jobs.universe_window_days(now, now) == cloud_jobs.UNIVERSE_MIN_DAYS
+    # No cloud run yet: measured from the PC's last completed run.
+    assert cloud_jobs.universe_window_days(None, now) == cloud_jobs.universe_window_days(
+        cloud_jobs.UNIVERSE_PC_LAST_OK, now)
+
+
+def test_judge_shard_results(universe):
+    ok = "Universe: ...\nTotal done: 6700, empty: 2560, failed: 3\n"
+    assert universe.judge(0, ok)[0] == "ok"
+    assert universe.judge(0, ok)[2] == {"done": 6700, "empty": 2560, "failed": 3}
+    result, reason, _ = universe.judge(2, "SCHWAB AUTH REQUIRED -- skipping run\n")
+    assert result == "fail" and "login" in reason
+    assert universe.judge(1, "Traceback ...\n")[0] == "fail"
+    assert universe.judge(-9, ok)[0] == "fail"  # killed after printing totals is still a failure
+    too_many = f"Total done: 1, empty: 1, failed: {universe.MAX_FAILED + 1}\n"
+    assert universe.judge(0, too_many)[0] == "fail"
+
+
+def test_cloud_file_names_never_collide_with_the_pcs_or_each_other(universe):
+    def tag(run_id, shard):
+        args = SimpleNamespace(days=14, shard=shard, run_id=run_id, max_symbols=None)
+        cmd = universe.backfill_command(args)
+        return cmd[cmd.index("--file-tag") + 1]
+
+    tags = {tag(r, s) for r in ("111", "222") for s in (1, 2, 3)}
+    assert len(tags) == 6
+    assert not tags & {"incr", "universe"}  # the PC script's tags
+
+
+def test_cloud_universe_run_refuses_a_store_that_already_holds_parquet(universe, tmp_path, monkeypatch):
+    (tmp_path / "p").mkdir()
+    (tmp_path / "p" / "keep.parquet").write_bytes(b"x")
+    monkeypatch.setattr(universe, "RAW", tmp_path)
+    monkeypatch.setattr(universe.subprocess, "Popen", lambda *a, **k: pytest.fail("fetched"))
+    args = SimpleNamespace(shard=1, days=14, stamp="2026-12-15T223000Z", run_id="1", prefix="test",
+                           max_symbols=None)
+    assert universe.cmd_run(args) == 2
+    assert (tmp_path / "p" / "keep.parquet").exists()
+
+
+def test_universe_staleness():
+    first = cloud_jobs.UNIVERSE_FIRST_RUN
+    grace_over = first + cloud_jobs.UNIVERSE_STALE_AFTER + datetime.timedelta(hours=1)
+    assert landing.universe_staleness_problem([], first) is None
+    assert "never" in landing.universe_staleness_problem([], grace_over)
+    stamp = cloud_jobs.universe_stamp(grace_over - datetime.timedelta(days=1))
+    fresh = [_shard(stamp, k) for k in (1, 2, 3)]
+    assert landing.universe_staleness_problem(fresh, grace_over) is None
+    assert "over" in landing.universe_staleness_problem(fresh, grace_over + datetime.timedelta(days=4))
+
+
+def test_universe_job_is_not_also_on_the_pc():
+    # The old task's script stays for a manual run; no scheduled job may call it.
+    for ps1 in (ROOT / "scripts").glob("*.ps1"):
+        if ps1.name != "universe_prices.ps1":
+            assert "schwab_universe_backfill" not in ps1.read_text(encoding="utf-8"), ps1.name
