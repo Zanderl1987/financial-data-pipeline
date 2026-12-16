@@ -71,6 +71,18 @@ C:\ProgramData\anaconda3\python.exe generate_eval_report.py --latest <name>   # 
 `run_all.py` auto-rebuilds curated after each run. **If you run a pipeline directly, run
 `curated.py` afterward** or analytics reads stale data.
 
+**Compaction is memory-capped and writes atomically (2026-12-15).** An uncapped DuckDB
+dedup of `prices` committed 52 GB on this 31 GB PC and froze it. `curated._duckdb_connect`
+caps memory (8GB; `schwab_options` 12GB), spill (25GB) and writes `<table>.parquet.partial`
+then renames, so a kill or shutdown mid-write leaves the old snapshot. The process runs
+2-5 GB above the cap; measure peak memory before raising one. `cfpb_complaints` is skipped
+(`_COMPACTION_SKIPPED`): raw holds ~130 full copies of the database (56 GB) and its dedup
+filled the disk every night. Mostly-duplicate tables use a two-pass dedup
+(`_TWO_PASS_TABLES`); low-duplicate tables run out of memory that way. The pandas path
+(tables not in `_LARGE_TABLES`) has no cap: a table re-downloaded whole every run grows
+daily and belongs in `_LARGE_TABLES` (policy_rates passed 16 GB through pandas at 48.6M raw
+rows). A failing table no longer ends `compact_all`; it prints ERROR and the rest continue.
+
 ## Logging (`logging_utils.py`, added 2026-07-26)
 
 `get_logger(name)` returns a logger writing to console AND a rotating file at

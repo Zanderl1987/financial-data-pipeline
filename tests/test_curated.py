@@ -143,6 +143,148 @@ class TestSchwabOptionsSnapshotDate:
         assert sorted(out["snapshot_date"]) == ["2026-08-05", "2026-10-01", "2026-10-01"]
 
 
+class TestCompactionSafety:
+    """A compaction cut off part-way (PC shut down, process killed, out of
+    memory) must leave the previous curated snapshot readable, and the DuckDB
+    path must run under a memory cap. On 2026-12-15 an uncapped prices
+    compaction committed 52 GB on a 31 GB machine and froze the desktop."""
+
+    def _raw_prices(self, tmp_path, monkeypatch):
+        raw = tmp_path / "raw"
+        raw.mkdir()
+        pd.DataFrame({
+            "symbol": ["AAPL", "AAPL"], "date": ["2026-12-14", "2026-12-14"],
+            "open": [1.0, 1.0], "high": [1.0, 1.0], "low": [1.0, 1.0],
+            "close": [1.0, 2.0], "volume": [10, 10],
+            "fetched_at": ["2026-12-14T01:00:00", "2026-12-14T02:00:00"],
+        }).to_parquet(raw / "prices_incremental_20261214.parquet")
+        monkeypatch.setitem(q.CATALOG, "prices", str(raw / "*.parquet").replace("\\", "/"))
+        monkeypatch.setattr(curated, "CURATED_ROOT", str(tmp_path / "curated"))
+        monkeypatch.setattr(curated, "_backadjust_sql", lambda table, inner, con: None)
+
+    def _existing_snapshot(self, table):
+        path = curated._curated_path(table)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        pd.DataFrame({"marker": ["previous"]}).to_parquet(path)
+        return path
+
+    def test_failed_large_table_write_keeps_previous_snapshot(self, tmp_path, monkeypatch):
+        self._raw_prices(tmp_path, monkeypatch)
+        path = self._existing_snapshot("prices")
+        # error() throws while COPY is streaming rows, after the target is opened.
+        monkeypatch.setattr(curated, "_backadjust_sql",
+                            lambda table, inner, con: f"SELECT *, error('boom') AS x FROM ({inner})")
+        with pytest.raises(Exception, match="boom"):
+            curated._compact_large_table("prices")
+        assert pd.read_parquet(path)["marker"].tolist() == ["previous"]
+        assert os.listdir(os.path.dirname(path)) == ["prices.parquet"]
+
+    def test_failed_pandas_write_keeps_previous_snapshot(self, tmp_path, monkeypatch):
+        raw = tmp_path / "raw"
+        raw.mkdir()
+        pd.DataFrame({"headline": ["x"], "url": ["u"], "fetched_at": ["t"]}).to_parquet(
+            raw / "finnhub_news_20261214.parquet")
+        monkeypatch.setitem(q.CATALOG, "finnhub_news", str(raw / "*.parquet").replace("\\", "/"))
+        monkeypatch.setattr(curated, "CURATED_ROOT", str(tmp_path / "curated"))
+        path = self._existing_snapshot("finnhub_news")
+
+        def half_write(self, target, *args, **kwargs):
+            with open(target, "wb") as fh:
+                fh.write(b"PAR1 truncated")
+            raise OSError("killed mid-write")
+
+        monkeypatch.setattr(pd.DataFrame, "to_parquet", half_write)
+        with pytest.raises(OSError):
+            curated.compact("finnhub_news")
+        curated.compact_all(tables=["finnhub_news"], verbose=False)  # reports, keeps going
+        monkeypatch.undo()
+        assert pd.read_parquet(path)["marker"].tolist() == ["previous"]
+        assert os.listdir(os.path.dirname(path)) == ["finnhub_news.parquet"]
+
+    def test_one_table_failing_does_not_stop_the_rest(self, tmp_path, monkeypatch, capsys):
+        # 2026-12-10: fund_holdings ran out of memory in dedup() and the
+        # exception ended compact_all, so every later table stayed stale.
+        raw = tmp_path / "raw"
+        raw.mkdir()
+        pd.DataFrame({"headline": ["x"], "url": ["u"], "fetched_at": ["t"]}).to_parquet(
+            raw / "finnhub_news_20261214.parquet")
+        pd.DataFrame({"series_id": ["DGS10"], "date": ["2026-12-14"], "value": [4.1],
+                      "fetched_at": ["t"]}).to_parquet(raw / "macro_20261214.parquet")
+        monkeypatch.setitem(q.CATALOG, "finnhub_news", (raw / "finnhub_*.parquet").as_posix())
+        monkeypatch.setitem(q.CATALOG, "macro", (raw / "macro_*.parquet").as_posix())
+        monkeypatch.setattr(curated, "CURATED_ROOT", str(tmp_path / "curated"))
+        real_dedup = curated.dedup
+
+        def dedup(table, df):
+            if table == "finnhub_news":
+                raise MemoryError("Unable to allocate 1.62 GiB")
+            return real_dedup(table, df)
+
+        monkeypatch.setattr(curated, "dedup", dedup)
+        out = curated.compact_all(tables=["finnhub_news", "macro"])
+        assert out["table"].tolist() == ["macro"]
+        assert os.path.exists(curated._curated_path("macro"))
+        assert "finnhub_news" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("two_pass", [False, True])
+    def test_large_table_keeps_latest_per_key_with_null_keys_and_times(self, tmp_path, monkeypatch, two_pass):
+        # The two-pass dedup must match the single ROW_NUMBER: newest
+        # fetched_at wins, a NULL key value is its own group, and a key whose
+        # rows have no fetched_at still yields one row.
+        self._raw_prices(tmp_path, monkeypatch)
+        monkeypatch.setattr(curated, "_TWO_PASS_TABLES", {"prices"} if two_pass else set())
+        raw = tmp_path / "raw"
+        pd.DataFrame({
+            "symbol": ["MSFT", "MSFT", None, None, "IBM", "IBM"],
+            "date": ["2026-12-14"] * 6,
+            "open": [1.0] * 6, "high": [1.0] * 6, "low": [1.0] * 6,
+            "close": [5.0, 6.0, 7.0, 8.0, 9.0, 9.5], "volume": [10] * 6,
+            "fetched_at": ["2026-12-14T01:00:00", "2026-12-14T03:00:00",
+                           "2026-12-14T05:00:00", "2026-12-14T04:00:00", None, None],
+        }).to_parquet(raw / "prices_incremental_20261215.parquet")
+        out_path, raw_rows, curated_rows = curated._compact_large_table("prices")
+        out = pd.read_parquet(out_path)
+        assert (raw_rows, curated_rows) == (8, 4)
+        got = {(s if isinstance(s, str) else None): c for s, c in zip(out["symbol"], out["close"])}
+        assert got["AAPL"] == 2.0 and got["MSFT"] == 6.0 and got[None] == 7.0
+        assert got["IBM"] in (9.0, 9.5)
+
+    def test_large_table_runs_under_memory_cap(self, tmp_path, monkeypatch):
+        self._raw_prices(tmp_path, monkeypatch)
+        seen = []
+        real_connect = curated._duckdb_connect
+
+        def spy(*args):
+            con = real_connect(*args)
+            seen.append(con.execute("SELECT current_setting('memory_limit')").fetchone()[0])
+            return con
+
+        monkeypatch.setattr(curated, "_duckdb_connect", spy)
+        out_path, raw_rows, curated_rows = curated._compact_large_table("prices")
+        assert (raw_rows, curated_rows) == (2, 1)
+        assert pd.read_parquet(out_path)["close"].tolist() == [2.0]
+        assert len(seen) == 1
+        # DuckDB reports the cap in its own units (e.g. "11.1 GiB"); default is 80% of RAM.
+        value, unit = seen[0].split()
+        gib = float(value) * {"KiB": 2**-20, "MiB": 2**-10, "GiB": 1, "TiB": 1024}[unit]
+        assert gib <= 8
+        for table, limit in curated._DUCKDB_MEMORY_BY_TABLE.items():
+            assert int(limit.removesuffix("GB")) <= 12, table
+
+    def test_skipped_table_is_never_compacted(self, tmp_path, monkeypatch, capsys):
+        # cfpb_complaints filled the disk with spill every night; compaction
+        # must not even start on it, and must say so.
+        monkeypatch.setattr(curated, "CURATED_ROOT", str(tmp_path / "curated"))
+        path = self._existing_snapshot("cfpb_complaints")
+        monkeypatch.setattr(curated, "_compact_large_table",
+                            lambda table: pytest.fail("compaction started on a skipped table"))
+        out = curated.compact_all(tables=["cfpb_complaints"], verbose=True)
+        assert out.empty
+        assert curated.compact("cfpb_complaints") is None
+        assert "skipped" in capsys.readouterr().out
+        assert pd.read_parquet(path)["marker"].tolist() == ["previous"]
+
+
 class TestFullRowFallback:
     def test_unkeyed_table_drops_exact_duplicates(self):
         # 'finnhub_news' is not in KEYS -> full-row dedup
@@ -268,6 +410,46 @@ class TestBatchDedup:
         raw = curated._load_raw("fund_holdings")
         assert raw["_source_file"].nunique() == 2
         assert len(curated.dedup("fund_holdings", raw)) == 5
+
+    def test_fund_holdings_compacts_on_the_memory_capped_path(self):
+        # 34M raw rows through pandas died allocating 1.62 GiB on 2026-12-10.
+        assert "fund_holdings" in curated._LARGE_TABLES
+
+    def test_duckdb_path_matches_pandas_rule(self, tmp_path, monkeypatch):
+        # _batch_dedup_sql() must keep exactly what _keep_latest_batch() keeps:
+        # the newest fetch whole (identical rows too), one file per fetch, NULL
+        # batch keys grouped together, rows without fetched_at dropped, and
+        # DATE columns written as TIMESTAMP, as the pandas path wrote them.
+        d = tmp_path / "raw"
+        d.mkdir()
+        day = pd.Timestamp("2026-11-13").date()
+        df = self._df().assign(snapshot_date=day)
+        df.to_parquet(d / "a.parquet", index=False)
+        df[df.fund_ticker == "BND"].to_parquet(d / "b.parquet", index=False)   # Iceberg rewrite copy
+        pd.DataFrame({
+            "fund_ticker": [None, None, None, "XYZ"],
+            "snapshot_date": [day] * 4,
+            "source": ["s"] * 4,
+            "holding_name": ["n1", "n2", "n3", "n4"],
+            "fetched_at": ["t1", "t2", "t2", None],
+        }).to_parquet(d / "c.parquet", index=False)
+        monkeypatch.setitem(curated.q.CATALOG, "fund_holdings", (d / "*.parquet").as_posix())
+        monkeypatch.setattr(curated, "CURATED_ROOT", str(tmp_path / "curated"))
+
+        expected = curated.dedup("fund_holdings", curated._load_raw("fund_holdings"))
+        out_path, raw_rows, curated_rows = curated._compact_large_table("fund_holdings")
+        got = pd.read_parquet(out_path)
+
+        assert raw_rows == 7 + 5 + 4 and curated_rows == len(got) == len(expected) == 7
+        assert set(got.columns) == set(expected.columns)
+        cols = sorted(expected.columns)
+
+        def rows(frame):
+            return sorted(map(repr, frame[cols].astype(object).where(frame[cols].notna(), None)
+                              .itertuples(index=False)))
+
+        assert rows(got) == rows(expected)
+        assert got["snapshot_date"].dtype.kind == expected["snapshot_date"].dtype.kind == "M"
 
 
 @pytest.mark.parametrize("table", ["prices", "macro", "fundamentals_annual", "schwab_intraday"])
