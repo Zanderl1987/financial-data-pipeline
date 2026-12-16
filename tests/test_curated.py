@@ -58,6 +58,35 @@ class TestKeyedDedup:
         })
         assert curated.dedup("prices", df)["close"].tolist() == [101.5]
 
+    def test_amended_call_report_replaces_the_original(self):
+        # Banks amend call reports; FDIC serves the amended figures. Full-row
+        # dedup kept both versions, so 484 bank-quarters were counted twice
+        # (found 2026-12-16; e.g. 10004_20260331 net income 239 -> -110).
+        df = pd.DataFrame({
+            "cert": [10004, 10004, 10168],
+            "repdte": ["20260331", "20260331", "20241231"],
+            "id": ["10004_20260331", "10004_20260331", "10168_20241231"],
+            "netinc": [239.0, -110.0, 3669.0],
+            "fetched_at": ["2026-08-25T08:15:07", "2026-12-16T09:08:32", "2026-12-16T09:08:32"],
+        })
+        out = curated.dedup("fdic_financials", df)
+        assert len(out) == 2
+        assert dict(zip(out["id"], out["netinc"])) == {"10004_20260331": -110.0, "10168_20241231": 3669.0}
+
+    def test_refetched_universe_bar_replaces_the_old_one(self):
+        # One bar per symbol per day. Unkeyed, a re-fetch with a revised close
+        # (or adj_close after a dividend) would keep both rows.
+        df = pd.DataFrame({
+            "symbol": ["AAPL", "AAPL", "MSFT"],
+            "date": ["2026-12-14"] * 3,
+            "close": [100.0, 100.5, 50.0],
+            "adj_close": [99.0, 99.6, 50.0],
+            "fetched_at": ["2026-12-14T22:00:00", "2026-12-15T22:00:00", "2026-12-14T22:00:00"],
+        })
+        out = curated.dedup("yfinance_universe_prices", df)
+        assert len(out) == 2
+        assert out.loc[out["symbol"] == "AAPL", "close"].tolist() == [100.5]
+
     def test_no_duplicate_keys_remain(self):
         df = pd.DataFrame({
             "symbol": ["A"] * 5,

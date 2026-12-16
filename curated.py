@@ -199,6 +199,10 @@ KEYS: dict[str, list[str]] = {
     "cattle_cash_weekly":     ["report_date", "class", "selling_basis", "grade"],
     # Equity / ETF prices — one bar per symbol per day
     "prices":                 ["symbol", "date"],
+    # Keyed 2026-12-16 (was full-row): one bar per symbol per day, so a
+    # re-fetched bar replaces the old one instead of sitting beside it.
+    # Raw had no (symbol, date) repeats then, so no row changed.
+    "yfinance_universe_prices": ["symbol", "date"],
     "tiingo_prices":          ["symbol", "date"],
     "sector_etfs":            ["symbol", "date"],
     "schwab_quotes":          ["symbol"],            # snapshot table
@@ -474,6 +478,11 @@ KEYS: dict[str, list[str]] = {
     "schwab_options":                  ['symbol', 'expiration_date', 'strike',
                                         'put_call', 'snapshot_date',
                                         'contract_symbol'],
+    # One call report per bank (cert) per quarter (repdte); id is
+    # "<cert>_<repdte>". Keyed 2026-12-16: unkeyed, full-row dedup kept both the
+    # original and the amended figures when a bank refiled, so 484
+    # bank-quarters held 2-3 rows (assets, net income, ROA differed).
+    "fdic_financials":                 ['cert', 'repdte'],
     # Raw holds the newest full CFPB snapshot plus cfpb_complaints_removed_*
     # files (complaints CFPB has since dropped, their last version), so
     # complaint_id alone is the key and the newest fetched_at wins.
@@ -557,7 +566,10 @@ _COMPACTION_SKIPPED: "dict[str, str]" = {}
 _TWO_PASS_TABLES = {"fundamentals_quarterly", "fundamentals_annual",
                     # Daily full re-downloads, ~99% duplicates (2026-12-15).
                     "policy_rates", "zillow_zhvi", "indeed_job_postings_sector",
-                    "fhfa_hpi", "treasury_dts_operating_cash"}
+                    "fhfa_hpi", "treasury_dts_operating_cash",
+                    # Re-downloads all quarters since 1992 every run: 12.3M raw
+                    # -> 1.1M (91%), 13.4 GB through pandas (2026-12-15).
+                    "fdic_financials"}
 _DUCKDB_TEMP_DIR = os.path.join(tempfile.gettempdir(), "fdp_duckdb_spill")
 
 
@@ -608,7 +620,11 @@ _LARGE_TABLES = {"prices", "fed_soma", "cfpb_complaints",
                  # policy_rates (48.6M raw rows) and zillow_zhvi (25.8M) each
                  # passed 16 GB within ~70 s.
                  "policy_rates", "zillow_zhvi", "indeed_job_postings_sector",
-                 "fhfa_hpi", "treasury_dts_operating_cash"}
+                 "fhfa_hpi", "treasury_dts_operating_cash", "fdic_financials",
+                 # 14.8M raw rows, no duplicates: 11.2 GB through pandas
+                 # (2026-12-15). Single pass: two passes suit only tables
+                 # that are mostly duplicates.
+                 "yfinance_universe_prices"}
 
 # ── Batch dedup (whole-snapshot tables) ───────────────────────────────────────
 # Some tables are lists of positions with no natural per-row key. For these,
