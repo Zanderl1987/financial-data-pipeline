@@ -181,6 +181,8 @@ CATALOG: dict[str, str] = {
     "fao_prices":              _glob("fao/prices/**/*.parquet"),
     "plastics_production":     _glob("plastics/production/**/*.parquet"),
     "cfpb_complaints":         _glob("cfpb/complaints/**/*.parquet"),
+    # Frozen: CFPB stopped publishing narratives 2026-08-14 (see cfpb_complaints_pipeline.py).
+    "cfpb_complaint_narratives": _glob("cfpb/narratives/*.parquet"),
     # ── World Bank Pink Sheet commodity prices ────────────────────────────────
     "wb_commodities":          _glob("worldbank_pink/**/*.parquet"),
     # ── NOAA climate ─────────────────────────────────────────────────────────

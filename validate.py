@@ -399,6 +399,12 @@ SCHEMAS: dict[str, dict] = {
         "critical_nn": ["complaint_id", "date_received"],
         "date_col":    "date_received",
     },
+    # Frozen archive: narratives up to CFPB's 2026-08-14 stop (cfpb_complaints_pipeline.py).
+    "cfpb_complaint_narratives": {
+        "required":    ["complaint_id", "consumer_complaint_narrative", "fetched_at"],
+        "critical_nn": ["complaint_id", "consumer_complaint_narrative"],
+        "date_col":    None,
+    },
     # ── World Bank Pink Sheet commodity prices ────────────────────────────────
     "wb_commodities": {
         "required":    ["commodity", "value", "fetched_at"],

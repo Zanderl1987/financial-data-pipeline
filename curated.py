@@ -474,13 +474,11 @@ KEYS: dict[str, list[str]] = {
     "schwab_options":                  ['symbol', 'expiration_date', 'strike',
                                         'put_call', 'snapshot_date',
                                         'contract_symbol'],
-    # Every run re-downloads CFPB's full current snapshot (~17M rows), so
-    # complaint_id alone is the natural key -- _sort_recency keeps the
-    # newest fetched_at version of a complaint if its status/response fields
-    # changed between runs. In _LARGE_TABLES from the start (unlike
-    # schwab_options above): this is already far past the ~23M/year
-    # threshold that forced that table's transition.
+    # Raw holds the newest full CFPB snapshot plus cfpb_complaints_removed_*
+    # files (complaints CFPB has since dropped, their last version), so
+    # complaint_id alone is the key and the newest fetched_at wins.
     "cfpb_complaints":                 ['complaint_id'],
+    "cfpb_complaint_narratives":       ['complaint_id'],
     # Strike-introduction study (spec 2026-10-01): lossless daily listing diffs
     # from Massive as_of. A chunk re-processed after a crash rewrites the same
     # rows; the key collapses them.
@@ -544,14 +542,11 @@ _DUCKDB_MAX_SPILL = os.environ.get("FDP_DUCKDB_MAX_SPILL", "25GB")
 _DUCKDB_THREADS = int(os.environ.get("FDP_DUCKDB_THREADS", "16"))
 
 # Tables compaction leaves alone, with the reason printed each run.
-_COMPACTION_SKIPPED = {
-    # Each run stores the whole ~17M-row CFPB database again, so raw holds
-    # ~130 full copies (56 GB, 7,909 files by 2026-12-15). Deduping all of it
-    # has failed every night since 2026-09-08 (the curated file's date) and
-    # filled the disk with spill. Fix the raw layout, or compact only the
-    # newest snapshot, before taking this out.
-    "cfpb_complaints": "skipped: raw holds ~130 full copies; curated stays at 2026-09-08",
-}
+# Empty since 2026-12-16. cfpb_complaints was here while raw held ~106 full
+# copies of the CFPB database (57 GB): its dedup failed every night from
+# 2026-09-08 and filled the disk with spill. The pipeline now keeps one
+# snapshot (one snapshot compacts in ~11 s, 4 GiB peak).
+_COMPACTION_SKIPPED: "dict[str, str]" = {}
 
 # Large tables that are mostly duplicates, deduped in two passes (see
 # _compact_large_table). Measured 2026-12-15 under an 8GB cap: one ROW_NUMBER
@@ -601,7 +596,11 @@ def _duckdb_connect(table: "str | None" = None):
 # nightly died allocating 1.62 GiB in it, and the exception ended the whole
 # compaction (every table after it went stale that night). Its batch rule has
 # a SQL twin, _batch_dedup_sql().
-_LARGE_TABLES = {"prices", "fed_soma", "cfpb_complaints", "schwab_options",
+# cfpb_complaint_narratives stays on pandas: frozen at 3.85M rows (~5 GB of
+# text), 6.0 GiB peak there, while DuckDB's ROW_NUMBER window over the full
+# rows ran out of memory under the 8GB cap (2026-12-16).
+_LARGE_TABLES = {"prices", "fed_soma", "cfpb_complaints",
+                 "schwab_options",
                  "fundamentals_annual", "fundamentals_quarterly", "schwab_intraday",
                  "fund_holdings",
                  # Added 2026-12-15: each re-downloads its full history every run

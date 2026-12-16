@@ -75,9 +75,13 @@ C:\ProgramData\anaconda3\python.exe generate_eval_report.py --latest <name>   # 
 dedup of `prices` committed 52 GB on this 31 GB PC and froze it. `curated._duckdb_connect`
 caps memory (8GB; `schwab_options` 12GB), spill (25GB) and writes `<table>.parquet.partial`
 then renames, so a kill or shutdown mid-write leaves the old snapshot. The process runs
-2-5 GB above the cap; measure peak memory before raising one. `cfpb_complaints` is skipped
-(`_COMPACTION_SKIPPED`): raw holds ~130 full copies of the database (56 GB) and its dedup
-filled the disk every night. Mostly-duplicate tables use a two-pass dedup
+2-5 GB above the cap; measure peak memory before raising one. **Raw `cfpb/complaints` keeps
+one snapshot** (2026-12-16): it held ~106 full copies (57 GB) and their dedup failed nightly
+from 2026-09-08. After a complete download, `prune_old_snapshots()` saves complaints CFPB has
+dropped (`cfpb_complaints_removed_*.parquet`) and narratives (frozen table
+`cfpb_complaint_narratives`; CFPB stopped publishing them 2026-08-14), then deletes the older
+snapshots. Raw is local only (HF gets curated), so pruned history is gone: never delete
+`removed_*` or `cfpb/narratives/`. Mostly-duplicate tables use a two-pass dedup
 (`_TWO_PASS_TABLES`); low-duplicate tables run out of memory that way. The pandas path
 (tables not in `_LARGE_TABLES`) has no cap: a table re-downloaded whole every run grows
 daily and belongs in `_LARGE_TABLES` (policy_rates passed 16 GB through pandas at 48.6M raw

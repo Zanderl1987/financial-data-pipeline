@@ -225,9 +225,9 @@ PIPELINES: list[PipelineSpec] = [
     PipelineSpec(
         name="cfpb_complaints",
         file="cfpb_complaints_pipeline.py",
-        desc="CFPB consumer complaint database -- full bulk CSV snapshot re-downloaded each run (~17M rows, ~1.4GB compressed)",
+        desc="CFPB consumer complaint database -- full bulk CSV snapshot re-downloaded each run (~20M rows, ~1.4GB compressed); raw keeps only the newest",
         stage=1,
-        tables=["cfpb_complaints"],
+        tables=["cfpb_complaints", "cfpb_complaint_narratives"],
         backfill_args=["--backfill"],
         timeout=1800,
     ),

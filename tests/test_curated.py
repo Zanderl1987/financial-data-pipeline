@@ -272,9 +272,10 @@ class TestCompactionSafety:
             assert int(limit.removesuffix("GB")) <= 12, table
 
     def test_skipped_table_is_never_compacted(self, tmp_path, monkeypatch, capsys):
-        # cfpb_complaints filled the disk with spill every night; compaction
-        # must not even start on it, and must say so.
+        # cfpb_complaints filled the disk with spill every night until
+        # 2026-12-16; a skipped table must not even start, and must say so.
         monkeypatch.setattr(curated, "CURATED_ROOT", str(tmp_path / "curated"))
+        monkeypatch.setitem(curated._COMPACTION_SKIPPED, "cfpb_complaints", "skipped: test")
         path = self._existing_snapshot("cfpb_complaints")
         monkeypatch.setattr(curated, "_compact_large_table",
                             lambda table: pytest.fail("compaction started on a skipped table"))

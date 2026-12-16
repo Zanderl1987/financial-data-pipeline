@@ -119,6 +119,7 @@ EXPECTED_TABLES = [
     "plastics_production",
     # CFPB consumer complaints
     "cfpb_complaints",
+    "cfpb_complaint_narratives",
     # World Bank Pink Sheet
     "wb_commodities",
     # NOAA climate
