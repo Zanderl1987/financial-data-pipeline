@@ -569,7 +569,10 @@ _TWO_PASS_TABLES = {"fundamentals_quarterly", "fundamentals_annual",
                     "fhfa_hpi", "treasury_dts_operating_cash",
                     # Re-downloads all quarters since 1992 every run: 12.3M raw
                     # -> 1.1M (91%), 13.4 GB through pandas (2026-12-15).
-                    "fdic_financials"}
+                    "fdic_financials",
+                    # Each run re-reads SEC's recent FTD files: 11.8M raw
+                    # -> 834k (93%), 9.2 GB through pandas (2026-12-15).
+                    "sec_ftd"}
 _DUCKDB_TEMP_DIR = os.path.join(tempfile.gettempdir(), "fdp_duckdb_spill")
 
 
@@ -624,7 +627,7 @@ _LARGE_TABLES = {"prices", "fed_soma", "cfpb_complaints",
                  # 14.8M raw rows, no duplicates: 11.2 GB through pandas
                  # (2026-12-15). Single pass: two passes suit only tables
                  # that are mostly duplicates.
-                 "yfinance_universe_prices"}
+                 "yfinance_universe_prices", "sec_ftd"}
 
 # ── Batch dedup (whole-snapshot tables) ───────────────────────────────────────
 # Some tables are lists of positions with no natural per-row key. For these,
