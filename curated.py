@@ -1069,7 +1069,7 @@ def _compact_large_table(table: str) -> "tuple[str, int, int] | None":
             deduped = f"""
                 SELECT * EXCLUDE (_rn) FROM (
                     SELECT *, ROW_NUMBER() OVER (
-                        PARTITION BY {partition_cols} ORDER BY fetched_at DESC
+                        PARTITION BY {partition_cols} ORDER BY fetched_at DESC NULLS LAST
                     ) AS _rn
                     FROM {source}
                 )
@@ -1132,11 +1132,16 @@ def _dedup_subset(table: str, df: pd.DataFrame) -> list[str]:
 
 
 def _sort_recency(df: pd.DataFrame) -> pd.DataFrame:
-    """Sort so the freshest version of a key sorts last (kept by keep='last')."""
+    """Sort so the freshest version of a key sorts last (kept by keep='last').
+
+    A blank recency value counts as the OLDEST. pandas puts NaN last by default,
+    which made keep='last' prefer a row with no fetched_at over a dated one:
+    treasury_dts_operating_cash curated kept 10,000 blank rows that way.
+    """
     order = [c for c in ("fetched_at", "filed", "filing_date", "filed_date", "last_refreshed") if c in df.columns]
     if not order:
         return df
-    return df.sort_values(order, kind="stable")
+    return df.sort_values(order, kind="stable", na_position="first")
 
 
 def dedup(table: str, df: pd.DataFrame) -> pd.DataFrame:

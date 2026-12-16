@@ -32,6 +32,32 @@ class TestKeyedDedup:
         aapl = out[out["symbol"] == "AAPL"].iloc[0]
         assert aapl["close"] == 101.5  # kept the later-fetched correction
 
+    def test_blank_fetched_at_loses_to_a_dated_row(self):
+        # pandas sorts NaN last, so keep='last' used to keep the row with NO
+        # fetched_at over a dated one: treasury_dts_operating_cash curated kept
+        # 10,000 blank rows from one bad file (found 2026-12-15).
+        df = pd.DataFrame({
+            "symbol": ["AAPL", "AAPL", "AAPL", "MSFT"],
+            "date":   ["2024-01-02"] * 4,
+            "close":  [100.0, 101.5, None, 50.0],
+            "fetched_at": ["2024-01-02T00:00Z", "2024-01-03T00:00Z", None, None],
+        })
+        out = curated.dedup("prices", df)
+        got = dict(zip(out["symbol"], out["close"]))
+        assert got["AAPL"] == 101.5
+        assert got["MSFT"] == 50.0  # a key with only blank fetches still keeps a row
+
+    def test_blank_secondary_recency_column_counts_as_oldest(self):
+        # Same fetch, one copy without a filing date: the dated copy wins.
+        df = pd.DataFrame({
+            "symbol": ["AAPL", "AAPL"],
+            "date":   ["2024-01-02"] * 2,
+            "close":  [101.5, 100.0],
+            "filed":  ["2024-02-01", None],
+            "fetched_at": ["2024-01-03T00:00Z"] * 2,
+        })
+        assert curated.dedup("prices", df)["close"].tolist() == [101.5]
+
     def test_no_duplicate_keys_remain(self):
         df = pd.DataFrame({
             "symbol": ["A"] * 5,
@@ -248,6 +274,29 @@ class TestCompactionSafety:
         got = {(s if isinstance(s, str) else None): c for s, c in zip(out["symbol"], out["close"])}
         assert got["AAPL"] == 2.0 and got["MSFT"] == 6.0 and got[None] == 7.0
         assert got["IBM"] in (9.0, 9.5)
+
+    @pytest.mark.parametrize("two_pass", [False, True])
+    def test_large_table_blank_fetched_at_loses_to_a_dated_row(self, tmp_path, monkeypatch, two_pass):
+        # A row without fetched_at is the OLDEST version, whatever DuckDB's
+        # default_null_order says.
+        self._raw_prices(tmp_path, monkeypatch)
+        monkeypatch.setattr(curated, "_TWO_PASS_TABLES", {"prices"} if two_pass else set())
+        real_connect = curated._duckdb_connect
+
+        def nulls_first(*args):
+            con = real_connect(*args)
+            con.execute("SET default_null_order = 'nulls_first'")
+            return con
+
+        monkeypatch.setattr(curated, "_duckdb_connect", nulls_first)
+        pd.DataFrame({
+            "symbol": ["MSFT", "MSFT"], "date": ["2026-12-14"] * 2,
+            "open": [1.0] * 2, "high": [1.0] * 2, "low": [1.0] * 2,
+            "close": [6.0, None], "volume": [10] * 2,
+            "fetched_at": ["2026-12-14T03:00:00", None],
+        }).to_parquet(tmp_path / "raw" / "prices_incremental_20261215.parquet")
+        out = pd.read_parquet(curated._compact_large_table("prices")[0])
+        assert out.loc[out["symbol"] == "MSFT", "close"].tolist() == [6.0]
 
     def test_large_table_runs_under_memory_cap(self, tmp_path, monkeypatch):
         self._raw_prices(tmp_path, monkeypatch)
