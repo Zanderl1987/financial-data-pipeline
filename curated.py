@@ -249,7 +249,6 @@ KEYS: dict[str, list[str]] = {
     "options_history":        ["symbol", "expiration_date", "strike_price", "contract_type", "date"],
     "synthetic_options":      ["symbol", "expiration_date", "strike_price", "contract_type", "vol_method", "model", "date"],
     # Dividends
-    "dividends":              ["symbol", "ex_date"],
     # Fed sentiment — one doc per RSS link
     # Unwired 2026-07-26 (not in CATALOG): requires ANTHROPIC_API_KEY, never set.
     # "fed_speeches":         ["doc_id"],

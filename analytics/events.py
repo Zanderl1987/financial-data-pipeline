@@ -2,13 +2,15 @@
 Events analytics: earnings calendar, insider transactions, EPS surprise,
 dividends.
 
-Requires earnings_calendar, insider_transactions, and dividends tables
-populated by finnhub_events_pipeline.py and dividend_pipeline.py.
+Requires earnings_calendar and insider_transactions (finnhub_events_pipeline.py)
+and alpha_vantage_dividends (alpha_vantage_fundamentals_pipeline.py).
 """
 
 import os
+import re
 import sys
 import datetime
+import duckdb
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -72,6 +74,42 @@ def insider_sentiment(
     return agg.sort_values("net_shares", ascending=False).reset_index(drop=True)
 
 
+# Dividends come from Alpha Vantage. The Finnhub `dividends` table these
+# functions used to read never held a row: /stock/dividend2 has 403'd for every
+# symbol on the free plan since before 2026-08-01, while its step showed PASS.
+# Removed from the catalog 2026-12-17. AV writes the string 'None' for unknown
+# dates (most rows before ~2010 lack pay/declaration dates).
+_TICKER_RE = re.compile(r"^[A-Za-z0-9.\-]{1,12}$")
+
+
+def _dividends(where: "list[str]") -> pd.DataFrame:
+    clause = f"WHERE {' AND '.join(where)}" if where else ""
+    try:
+        return q.sql(f"""
+            SELECT ticker                               AS symbol,
+                   ex_dividend_date                     AS ex_date,
+                   NULLIF(payment_date, 'None')         AS pay_date,
+                   NULLIF(record_date, 'None')          AS record_date,
+                   NULLIF(declaration_date, 'None')     AS declaration_date,
+                   TRY_CAST(NULLIF(amount, 'None') AS DOUBLE) AS amount
+            FROM alpha_vantage_dividends
+            {clause}
+            QUALIFY row_number() OVER (
+                PARTITION BY ticker, ex_dividend_date ORDER BY fetched_at DESC) = 1
+        """)
+    except duckdb.CatalogException:
+        return pd.DataFrame()  # no files on disk yet
+
+
+def _symbol_clause(symbols: "list[str] | str") -> str:
+    if isinstance(symbols, str):
+        symbols = [symbols]
+    bad = [s for s in symbols if not _TICKER_RE.match(s)]
+    if bad:
+        raise ValueError(f"Not a ticker: {bad}")
+    return "ticker IN (" + ", ".join(f"'{s.upper()}'" for s in symbols) + ")"
+
+
 def dividend_history(
     symbols: "list[str] | str | None" = None,
     start: "str | None" = None,
@@ -85,21 +123,23 @@ def dividend_history(
     start   : 'YYYY-MM-DD' earliest ex-date to include
 
     Returns DataFrame with:
-        symbol | ex_date | pay_date | record_date | declaration_date |
-        amount | adj_amount | frequency | currency
+        symbol | ex_date | pay_date | record_date | declaration_date | amount
     """
-    df = q.load("dividends", symbol=symbols, start=start)
+    where = []
+    if symbols is not None:
+        where.append(_symbol_clause(symbols))
+    if start is not None:
+        where.append(f"ex_dividend_date >= '{datetime.date.fromisoformat(start)}'")
+    df = _dividends(where)
     if df.empty:
         return df
-    return (
-        df.sort_values("ex_date", ascending=False)
-          .reset_index(drop=True)
-    )
+    return df.sort_values(["ex_date", "symbol"], ascending=[False, True]).reset_index(drop=True)
 
 
 def dividend_calendar(days_ahead: int = 60, days_back: int = 7) -> pd.DataFrame:
     """
     Upcoming (and very recent) dividend ex-dates within the given window.
+    Alpha Vantage includes declared future ex-dates.
 
     Parameters
     ----------
@@ -107,18 +147,16 @@ def dividend_calendar(days_ahead: int = 60, days_back: int = 7) -> pd.DataFrame:
     days_back  : how many calendar days back to include (catches recent ex-dates)
 
     Returns DataFrame sorted by ex_date ascending:
-        symbol | ex_date | pay_date | amount | adj_amount | frequency
+        symbol | ex_date | pay_date | amount
     """
     today  = datetime.date.today()
-    start  = (today - datetime.timedelta(days=days_back)).isoformat()
-    end    = (today + datetime.timedelta(days=days_ahead)).isoformat()
-    df = q.load("dividends", start=start, end=end)
+    start  = today - datetime.timedelta(days=int(days_back))
+    end    = today + datetime.timedelta(days=int(days_ahead))
+    df = _dividends([f"ex_dividend_date BETWEEN '{start}' AND '{end}'"])
     if df.empty:
         return df
-
-    cols = [c for c in ("symbol", "ex_date", "pay_date", "amount", "adj_amount", "frequency")
-            if c in df.columns]
-    return df[cols].sort_values("ex_date").reset_index(drop=True)
+    return (df[["symbol", "ex_date", "pay_date", "amount"]]
+            .sort_values(["ex_date", "symbol"]).reset_index(drop=True))
 
 
 def news_sentiment(

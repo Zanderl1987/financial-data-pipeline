@@ -248,11 +248,6 @@ SCHEMAS: dict[str, dict] = {
         "date_col":    "date",
         "value_ranges": {"score": (-1.0, 1.0), "confidence": (0.0, 1.0)},
     },
-    "dividends": {
-        "required":    ["symbol", "ex_date", "amount"],
-        "critical_nn": ["symbol", "ex_date"],
-        "date_col":    "ex_date",
-    },
     "finnhub_profile":         {"required": ["symbol", "fetched_at"], "critical_nn": ["symbol"], "date_col": None},
     "finnhub_quotes":          {"required": ["symbol", "fetched_at"], "critical_nn": ["symbol"], "date_col": None},
     "finnhub_metrics":         {"required": ["symbol", "fetched_at"], "critical_nn": ["symbol"], "date_col": None},

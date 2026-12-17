@@ -56,7 +56,7 @@ chains are snapshot-only, hence accumulating `schwab_options` daily matters.
 | `company_profile_pipeline.py` | `company_profile`, `yfinance_overview` | yfinance company info for the S&P 500: description/sector/HQ (one row per symbol), plus a daily overview snapshot (market cap, P/E, EPS, margins, beta, 52-week range, dividend yield, analyst target) that replaces `alpha_vantage_overview` | — |
 | `stockanalysis_pipeline.py` | `sa_income`, `sa_balance`, `sa_cashflow`, `sa_ratios`, `sa_movers`, `sa_ipos`, `sa_ipo_calendar`, `sa_ipo_stats`, `sa_corporate_actions`, `sa_stock_list`, `sa_etf_list` | Scraped statements, ratios, movers, IPO history/calendar/stats, corporate actions | — (scrape) |
 | `finviz_pipeline.py` | `finviz_movers`, `finviz_screener`, `finviz_financials`, `finviz_insider`, `finviz_sector_perf`, `finviz_industry_perf`, `finviz_country_perf`, `finviz_group_valuation` | 15 scraped datasets: movers, S&P 500 overview/financials, insider transactions, sector/industry/country performance | — (scrape) |
-| `dividend_pipeline.py` / `dividend_research.py` | `dividends` | Per-symbol cash dividend history (ex/pay/record/declaration dates, amount) via Finnhub | `FINNHUB_API_KEY` |
+| `dividend_pipeline.py` / `dividend_research.py` | ~~`dividends`~~ | **Unwired 2026-12-17, table removed** (Finnhub `/stock/dividend2` is paid-only; it never wrote a row). Dividends: `alpha_vantage_dividends`, read by `analytics.events.dividend_history`/`dividend_calendar` | `FINNHUB_API_KEY` |
 | `tiingo_corporate_actions_pipeline.py` | (dividends/splits, 80,000+ tickers) | Comprehensive dividend + split history, 60+ yrs | `TIINGO` key |
 
 ## Finnhub (company data, events, alt-data)

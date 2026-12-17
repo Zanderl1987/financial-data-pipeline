@@ -459,7 +459,8 @@ IBES, so `probe()` before building a pipeline, per `data-source-vetting` §2.
 - IEX_CLOUD_API_KEY is dead (service shut down 2025).
 - **Finnhub free tier tightened sometime before 2026-08-01** — many endpoints that used to
   work now 403 with `"You don't have access to this resource."`, confirmed across 3
-  independent pipelines: `dividend_pipeline.py` (`/stock/dividend2`, ALL 30 symbols),
+  independent pipelines: `dividend_pipeline.py` (`/stock/dividend2`, ALL 30 symbols; unwired
+  2026-12-17, dividends now come from `alpha_vantage_dividends`),
   `finnhub_expansion_pipeline.py` (esg/congressional-trading/supply-chain/social-sentiment/
   earnings-quality-score/lobbying/usa-spending/uspto-patents/visa-applications/
   economic-calendar — 10 of 12 endpoints), `finnhub_fundamentals_pipeline.py`

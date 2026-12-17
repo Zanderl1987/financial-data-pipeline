@@ -81,7 +81,6 @@ EXPECTED_TABLES = [
     "earnings_calendar",
     "insider_transactions",
     "ipo_calendar",
-    "dividends",
     # Finnhub fundamentals
     "finnhub_profile",
     "company_profile",

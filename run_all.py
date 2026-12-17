@@ -127,15 +127,20 @@ PIPELINES: list[PipelineSpec] = [
         requires_env=["FINNHUB_API_KEY"],
         backfill_args=["--backfill"],
     ),
-    PipelineSpec(
-        name="dividends",
-        file="dividend_pipeline.py",
-        desc="Finnhub per-symbol cash dividend history",
-        stage=1,
-        tables=["dividends"],
-        requires_env=["FINNHUB_API_KEY"],
-        backfill_args=["--backfill"],
-    ),
+    # Unwired 2026-12-17: Finnhub /stock/dividend2 has refused every symbol
+    # (HTTP 403, paid plan only) since before 2026-08-01, so the `dividends`
+    # table never held a row while this step showed PASS every night. The table
+    # left the catalog; analytics/events.py reads alpha_vantage_dividends. The
+    # script now exits 1 when it gets nothing; re-wire it only with a paid key.
+    # PipelineSpec(
+    #     name="dividends",
+    #     file="dividend_pipeline.py",
+    #     desc="Finnhub per-symbol cash dividend history",
+    #     stage=1,
+    #     tables=["dividends"],
+    #     requires_env=["FINNHUB_API_KEY"],
+    #     backfill_args=["--backfill"],
+    # ),
     PipelineSpec(
         name="fundamentals",
         file="fundamentals_pipeline.py",

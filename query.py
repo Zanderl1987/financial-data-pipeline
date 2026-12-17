@@ -342,8 +342,8 @@ CATALOG: dict[str, str] = {
     # ── JMIC maritime security (Red Sea/Gulf of Aden/Arabian Gulf advisories) ─
     "jmic_documents":          _glob("jmic/documents/**/*.parquet"),
     "jmic_incidents":          _glob("jmic/incidents/**/*.parquet"),
-    # ── Dividends ────────────────────────────────────────────────────────────
-    "dividends":               _glob("finnhub/dividends/**/*.parquet"),
+    # Finnhub `dividends` removed 2026-12-17 (never held a row: /stock/dividend2
+    # is paid-only). Dividends: alpha_vantage_dividends below.
     # ── Finnhub fundamentals + market data ───────────────────────────────────
     "finnhub_profile":         _glob("finnhub/profile/**/*.parquet"),
     "finnhub_quotes":          _glob("finnhub/quotes/**/*.parquet"),
