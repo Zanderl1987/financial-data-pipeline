@@ -14,7 +14,9 @@ import logging.handlers
 import os
 
 REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
-LOG_DIR = os.path.join(REPO_ROOT, "storage", "logs")
+# FDP_LOG_DIR lets the test suite keep its runs (including run_all.py started
+# as a subprocess) out of the real logs; see tests/conftest.py.
+LOG_DIR = os.environ.get("FDP_LOG_DIR") or os.path.join(REPO_ROOT, "storage", "logs")
 FAILURE_DIR = os.path.join(LOG_DIR, "failures")
 
 _CONSOLE_FMT = "%(asctime)s [%(levelname)s] %(message)s"
