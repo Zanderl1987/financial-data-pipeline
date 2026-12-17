@@ -393,10 +393,15 @@ KEYS: dict[str, list[str]] = {
     # "finnhub_congressional_trading":  ['symbol', 'member_name', 'transaction_date', 'asset_description', 'amount'],
     "finnhub_insider_sentiment":      ['symbol', 'obs_year', 'obs_month'],
     "finnhub_sec_filings":            ['symbol', 'filing_date', 'form_type', 'url'],
-    "finnhub_lobbying":               ['symbol', 'start_date', 'lobbying_firm', 'specific_issue'],
+    # One row per Senate LDA filing. The old key named columns the feed never
+    # had, so it fell back to full-row dedup (fixed 2026-12-17).
+    "finnhub_lobbying":               ['symbol', 'document_url'],
     "finnhub_usa_spending":           ['symbol', 'start_date', 'awarding_agency', 'awardee_name', 'amount'],
     "finnhub_uspto_patents":          ['symbol', 'fetched_at'],
-    "finnhub_visa_applications":      ['symbol', 'fetched_at'],
+    # One row per DOL case; the newest fetch carries the current caseStatus.
+    # The old key (symbol, fetched_at) kept one case per symbol per fetch:
+    # 15,120 raw rows -> 245 curated (fixed 2026-12-17).
+    "finnhub_visa_applications":      ['symbol', 'caseNumber'],
     "finnhub_earnings_history":        ['symbol', 'obs_year', 'quarter', 'period'],
     "finnhub_peers":                   ['symbol', 'peer'],
     "tiingo_corporate_actions_dividends":  ['symbol', 'ex_date', 'amount'],

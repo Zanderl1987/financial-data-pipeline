@@ -17,9 +17,10 @@ paid key.
 
 Exits 1 if insider sentiment or SEC filings gets nothing: both return rows for
 every Dow stock in a 90-day window, so empty means refused or down. The other
-four can be empty on a given night: lobbying and visa data run months behind
-Finnhub's window (2026-12-17: newest lobbying is year 2025, newest MSFT visa
-filing 2026-06-23), and patents/contracts are sparse.
+four can be empty on a given night: patents/contracts are sparse, and lobbying
+and visa data run months behind (2026-12-17: newest lobbying is year 2025,
+newest MSFT visa filing 2026-06-23). A 90-day window caught none of either, so
+those two look back 365 days on incremental runs.
 
 Reuses the shared RateLimiter + get_with_backoff from finnhub_pipeline.py.
 
@@ -66,6 +67,15 @@ LOOKBACK = {
     "backfill":    365 * 3,   # 3 years
 }
 
+# Incremental window per feed where 90 days is too short: lobbying disclosures
+# post quarterly and Finnhub's visa data runs months behind, so a 90-day window
+# came back empty for every Dow stock (checked 2026-12-17). Re-fetching the year
+# each night is cheap; curated dedups on the natural key.
+INCREMENTAL_LOOKBACK = {
+    "lobbying":          365,
+    "visa_applications": 365,
+}
+
 # Renames for consistent snake_case columns
 INSIDER_SENTIMENT_RENAME = {
     "mspr":           "mspr",
@@ -96,7 +106,7 @@ LOBBYING_RENAME = {
     "name":               "client_name",
     "description":        "description",
     "country":            "country",
-    "year":               "year",
+    "year":               "obs_year",   # never a bare `year`: see INSIDER_SENTIMENT_RENAME
     "period":             "period",
     "documentUrl":        "document_url",
     "income":             "income",
@@ -107,6 +117,10 @@ LOBBYING_RENAME = {
     "registrantId":       "registrant_id",
     "senateId":           "senate_id",
     "houseRegistrantId":  "house_registrant_id",
+}
+
+VISA_RENAME = {
+    "year": "obs_year",   # never a bare `year`: see INSIDER_SENTIMENT_RENAME
 }
 
 USA_SPENDING_RENAME = {
@@ -248,6 +262,7 @@ def fetch_visa_applications(symbol, start_date, end_date):
         return None
     rows = data["data"]
     df = pd.DataFrame(rows)
+    df = df.rename(columns=VISA_RENAME)
     if "symbol" not in df.columns:
         df["symbol"] = symbol
     df["fetched_at"] = _now_iso()
@@ -293,18 +308,24 @@ def main(argv=None):
     today_str = today.strftime("%Y%m%d")
     start_str = _fmt(today - datetime.timedelta(days=LOOKBACK[mode]))
     end_str = _fmt(today)
+    starts = {key: start_str for key, _, _ in FEEDS}
+    if mode == "incremental":
+        for key, days in INCREMENTAL_LOOKBACK.items():
+            starts[key] = _fmt(today - datetime.timedelta(days=days))
 
     symbols = get_dji_symbols()
     total = len(symbols)
     collected = {key: [] for key, _, _ in FEEDS}
 
     print(f"[finnhub_expansion] {mode}: {start_str} -> {end_str} ({total} symbols)")
+    for key in INCREMENTAL_LOOKBACK if mode == "incremental" else ():
+        print(f"  {key}: from {starts[key]}")
     print("=" * 60)
 
     for i, symbol in enumerate(symbols, 1):
         print(f"\n[{i}/{total}] {symbol}")
         for key, fetch, _ in FEEDS:
-            df = fetch(symbol, start_str, end_str)
+            df = fetch(symbol, starts[key], end_str)
             if df is not None:
                 collected[key].append(df)
                 print(f"  + {key} ({len(df)} rows)")

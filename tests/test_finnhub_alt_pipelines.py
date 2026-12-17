@@ -129,3 +129,71 @@ def test_removed_tables_are_not_in_the_catalog():
     for t in gone:
         assert t not in q.CATALOG
         assert t not in produced
+
+
+# --- Lobbying and visa windows, 2026-12-17 -------------------------------------
+# Both feeds run months behind, so the 90-day window came back empty for every
+# Dow stock. Their stored `year` also read back as the fetch year (Hive's
+# year= folder overwrites a bare `year` column), and curated's keys were wrong:
+# visa kept one case per symbol per fetch (15,120 raw rows -> 245 curated).
+
+def _windows(monkeypatch, argv):
+    import datetime
+    seen = {}
+    fake = fx.get_with_backoff
+
+    def _get(endpoint, params=None):
+        seen[endpoint] = (datetime.date.fromisoformat(params["from"]),
+                          datetime.date.fromisoformat(params["to"]))
+        return fake(endpoint, params)
+
+    monkeypatch.setattr(fx, "get_with_backoff", _get)
+    assert fx.main(argv) == 0
+    return {e: (to - frm).days for e, (frm, to) in seen.items()}
+
+
+def test_lobbying_and_visa_look_back_a_year(expansion, monkeypatch):
+    days = _windows(monkeypatch, [])
+    assert days["stock/lobbying"] == days["stock/visa-application"] == 365
+    for e in ["stock/insider-sentiment", "stock/filings", "stock/usa-spending",
+              "stock/uspto-patent"]:
+        assert days[e] == 90, e
+
+
+def test_backfill_window_is_three_years_for_every_feed(expansion, monkeypatch):
+    days = _windows(monkeypatch, ["--backfill"])
+    assert set(days.values()) == {365 * 3}
+
+
+def test_lobbying_and_visa_store_obs_year_not_year(expansion):
+    calls, empty, saved = expansion
+    assert fx.main([]) == 0
+    for key in ["lobbying", "visa_applications"]:
+        cols = set(saved[key].columns)
+        assert "year" not in cols, key
+    assert saved["lobbying"]["obs_year"].tolist() == [2025, 2025]
+
+
+def test_curated_keeps_every_visa_case_and_lobbying_filing():
+    import pandas as pd
+    import curated
+
+    visa = pd.DataFrame({
+        "symbol": ["MSFT"] * 3 + ["MSFT"],
+        "caseNumber": ["I-1", "I-2", "I-3", "I-1"],
+        "caseStatus": ["Pending", "Certified", "Certified", "Certified"],
+        "fetched_at": ["2026-12-16T00:00:00"] * 3 + ["2026-12-17T00:00:00"],
+    })
+    out = curated.dedup("finnhub_visa_applications", visa).sort_values("caseNumber")
+    assert out["caseNumber"].tolist() == ["I-1", "I-2", "I-3"]
+    assert out["caseStatus"].tolist()[0] == "Certified"  # newest fetch wins
+
+    lob = pd.DataFrame({
+        "symbol": ["BA", "BA", "BA"],
+        "document_url": ["u1", "u2", "u1"],
+        "client_name": ["BOEING", "BOEING", "BOEING"],
+        "income": [1.0, 2.0, 3.0],
+        "fetched_at": ["2026-12-16T00:00:00", "2026-12-16T00:00:00", "2026-12-17T00:00:00"],
+    })
+    assert curated._dedup_subset("finnhub_lobbying", lob) == ["symbol", "document_url"]
+    assert len(curated.dedup("finnhub_lobbying", lob)) == 2

@@ -1449,7 +1449,7 @@ SCHEMAS: dict[str, dict] = {
         # Finnhub's /stock/lobbying never populates a real per-filing date
         # (its own "date" field is blank on every row, verified 2026-08-22);
         # only year/period are reliable, so fetched_at is the date_col here.
-        "required":    ['symbol', 'client_name', 'year', 'period', 'fetched_at'],
+        "required":    ['symbol', 'client_name', 'obs_year', 'period', 'document_url', 'fetched_at'],
         "critical_nn": ['symbol', 'client_name'],
         "date_col":    "fetched_at",
     },
@@ -1464,8 +1464,8 @@ SCHEMAS: dict[str, dict] = {
         "date_col":    "fetched_at",
     },
     "finnhub_visa_applications": {
-        "required":    ['symbol', 'fetched_at'],
-        "critical_nn": ['symbol'],
+        "required":    ['symbol', 'caseNumber', 'obs_year', 'fetched_at'],
+        "critical_nn": ['symbol', 'caseNumber'],
         "date_col":    "fetched_at",
     },
     # USAspending federal contracts (keyless replacement for finnhub_usa_spending)
