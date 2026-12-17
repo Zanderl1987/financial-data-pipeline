@@ -63,10 +63,10 @@ chains are snapshot-only, hence accumulating `schwab_options` daily matters.
 
 | Pipeline | Tables | What it fetches | Key |
 |---|---|---|---|
-| `finnhub_pipeline.py` | `finnhub_profile`, `finnhub_quotes`, `finnhub_metrics`, `finnhub_recommendations`, `finnhub_price_targets`, `finnhub_upgrades`, `finnhub_news` | Company profile, real-time quotes, financial metrics, recommendation trends, price targets, upgrades/downgrades, company news | `FINNHUB_API_KEY` |
+| `finnhub_pipeline.py` | `finnhub_profile`, `finnhub_quotes`, `finnhub_metrics`, `finnhub_recommendations`, `finnhub_news` (price targets/upgrades removed 2026-12-17: paid-only) | Company profile, real-time quotes, financial metrics, recommendation trends, company news | `FINNHUB_API_KEY` |
 | `finnhub_events_pipeline.py` | `earnings_calendar`, `insider_transactions`, `ipo_calendar` | Market-wide earnings calendar (1 call/run — date-range query, not per-symbol), per-symbol insider Form 3/4/5 filings, IPO calendar | `FINNHUB_API_KEY` |
-| `finnhub_expansion_pipeline.py` | (ESG, congressional trading, supply chain, insider sentiment, social sentiment, +more) | ~12 additional Finnhub categories: ESG scores, congressional trading, supply chain, insider/social sentiment | `FINNHUB_API_KEY` |
-| `finnhub_fundamentals_pipeline.py` | (earnings history, EPS/revenue estimates, ownership, splits, peers, executives, filing sentiment, transcripts, news sentiment) | ~10 more Finnhub categories layered on the above three | `FINNHUB_API_KEY` |
+| `finnhub_expansion_pipeline.py` | `finnhub_insider_sentiment`, `finnhub_sec_filings`, `finnhub_lobbying`, `finnhub_usa_spending`, `finnhub_uspto_patents`, `finnhub_visa_applications` | Insider sentiment, SEC filing metadata, lobbying, federal contracts, patents, visa applications (ESG, congressional trading, supply chain, social sentiment, earnings quality, economic calendar removed 2026-12-17: paid-only) | `FINNHUB_API_KEY` |
+| `finnhub_fundamentals_pipeline.py` | `finnhub_earnings_history`, `finnhub_peers` | Earnings surprise history and peer lists (EPS/revenue estimates, ownership, splits, executives, filing sentiment, transcripts, news sentiment removed 2026-12-17: paid-only) | `FINNHUB_API_KEY` |
 | `institutional_pipeline.py` | `institutional_holdings` | SEC 13F-HR quarterly filings for 20 major institutional filers (EDGAR submissions + archive, not Finnhub). One row per info-table line (`accession`, `line_no`); `value_usd` in dollars (filings before 2023-01-03 reported thousands and are scaled). Each CIK is checked against its SEC-registered name; exits 1 on a wrong filer or an unfetched/unparsed filing | EDGAR_USER_AGENT |
 
 ## Short interest & positioning

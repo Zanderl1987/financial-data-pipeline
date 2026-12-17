@@ -457,17 +457,21 @@ IBES, so `probe()` before building a pipeline, per `data-source-vetting` §2.
 - Baker Hughes rig count (JS SPA), AAR rail traffic (member-gated), Stooq (JS proof-of-work),
   Motley Fool transcripts (ToS prohibits scraping) — all ruled out.
 - IEX_CLOUD_API_KEY is dead (service shut down 2025).
-- **Finnhub free tier tightened sometime before 2026-08-01** — many endpoints that used to
-  work now 403 with `"You don't have access to this resource."`, confirmed across 3
-  independent pipelines: `dividend_pipeline.py` (`/stock/dividend2`, ALL 30 symbols; unwired
-  2026-12-17, dividends now come from `alpha_vantage_dividends`),
-  `finnhub_expansion_pipeline.py` (esg/congressional-trading/supply-chain/social-sentiment/
-  earnings-quality-score/lobbying/usa-spending/uspto-patents/visa-applications/
-  economic-calendar — 10 of 12 endpoints), `finnhub_fundamentals_pipeline.py`
-  (`/stock/transcripts/list`, likely also eps/revenue estimates, ownership, splits,
-  executives, filing-sentiment, company-news-sentiment — not individually reconfirmed).
-  Only `insider_sentiment`/`sec_filings` (from expansion) still work on the free key.
-  Not a code bug — needs a paid Finnhub plan to restore, or drop these CATALOG tables.
+- **Finnhub free tier tightened sometime before 2026-08-01** — many endpoints 403 with
+  `"You don't have access to this resource."`. Each pipeline kept calling them nightly,
+  printed "No data collected" and exited 0, so the steps showed PASS. **Removed
+  2026-12-17** (calls, catalog tables, validate/curated entries; none ever held a row):
+  `/stock/dividend2` (dividends now from `alpha_vantage_dividends`), `/stock/price-target`,
+  `/upgrade-downgrade`, `/esg`, `/congressional-trading`, `/supply-chain`,
+  `/social-sentiment`, `/earnings-quality-score`, `/economic-calendar`, `/eps-estimate`,
+  `/revenue-estimate`, `/ownership`, `/split`, `/executive`, `/filings-sentiment`,
+  `/transcripts/list`, `/news-sentiment` (~450 refused calls a night). Restore from git
+  history only with a paid key. **Still served free** (checked 2026-12-17): profile, quote,
+  metric, recommendation, company-news, earnings, peers, insider-sentiment, filings,
+  lobbying, usa-spending, uspto-patent, visa-application. Lobbying and visa data run
+  months behind (newest lobbying year 2025, newest MSFT visa filing 2026-06-23), so the
+  90-day window is often empty; that is not a 403. The Finnhub pipelines now exit 1 when
+  a feed that always has rows for the Dow 30 comes back empty.
 - **Tiingo corporate-actions add-on is not on the free/Power plan** — `/tiingo/
   corporate-actions/<symbol>/distributions` and `/splits` 403 "symbol likely lacks
   corporate actions add-on entitlement" for every symbol (confirmed 2026-08-01). The

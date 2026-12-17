@@ -1100,9 +1100,12 @@ PIPELINES: list[PipelineSpec] = [
     PipelineSpec(
         name="finnhub_expansion",
         file="finnhub_expansion_pipeline.py",
-        desc="Finnhub alt-data expansion -- ESG, lobbying, patents, econ calendar, etc",
+        desc="Finnhub alt-data -- insider sentiment, SEC filings, lobbying, contracts, patents, visas",
         stage=1,
-        tables=['finnhub_esg', 'finnhub_supply_chain', 'finnhub_insider_sentiment', 'finnhub_social_sentiment', 'finnhub_sec_filings', 'finnhub_earnings_quality', 'finnhub_lobbying', 'finnhub_usa_spending', 'finnhub_uspto_patents', 'finnhub_visa_applications', 'finnhub_economic_calendar'],
+        # esg, supply_chain, social_sentiment, earnings_quality, economic_calendar
+        # (and congressional_trading) removed 2026-12-17: paid-only endpoints that
+        # 403'd for every symbol; those tables never held a row.
+        tables=['finnhub_insider_sentiment', 'finnhub_sec_filings', 'finnhub_lobbying', 'finnhub_usa_spending', 'finnhub_uspto_patents', 'finnhub_visa_applications'],
         requires_env=['FINNHUB_API_KEY'],
         backfill_args=['--backfill'],
         timeout=1200,
@@ -1110,9 +1113,12 @@ PIPELINES: list[PipelineSpec] = [
     PipelineSpec(
         name="finnhub_fundamentals",
         file="finnhub_fundamentals_pipeline.py",
-        desc="Finnhub fundamentals -- earnings, estimates, ownership, splits, peers, executives, transcripts",
+        desc="Finnhub fundamentals -- earnings history, peers",
         stage=1,
-        tables=['finnhub_earnings_history', 'finnhub_eps_estimates', 'finnhub_revenue_estimates', 'finnhub_ownership', 'finnhub_splits', 'finnhub_peers', 'finnhub_executives', 'finnhub_filing_sentiment', 'finnhub_transcripts', 'finnhub_company_news_sentiment'],
+        # eps/revenue estimates, ownership, splits, executives, filing_sentiment,
+        # transcripts, company_news_sentiment removed 2026-12-17: paid-only
+        # endpoints that 403'd for every symbol; those tables never held a row.
+        tables=['finnhub_earnings_history', 'finnhub_peers'],
         requires_env=['FINNHUB_API_KEY'],
         backfill_args=['--backfill'],
         timeout=900,

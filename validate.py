@@ -1429,41 +1429,21 @@ SCHEMAS: dict[str, dict] = {
         "critical_nn": ['ticker'],
         "date_col":    None,
     },
-    "finnhub_esg": {
-        "required":    ['symbol', 'fetched_at'],
-        "critical_nn": ['symbol'],
-        "date_col":    "fetched_at",
-    },
     # Unwired 2026-08-28: free-tier 403, superseded by congressional_trades
     # "finnhub_congressional_trading": {
     #     "required":    ['symbol', 'member_name', 'transaction_date', 'fetched_at'],
     #     "critical_nn": ['symbol', 'member_name', 'transaction_date'],
     #     "date_col":    "transaction_date",
     # },
-    "finnhub_supply_chain": {
-        "required":    ['symbol', 'side', 'fetched_at'],
-        "critical_nn": ['symbol', 'side'],
-        "date_col":    "fetched_at",
-    },
     "finnhub_insider_sentiment": {
         "required":    ['symbol', 'obs_year', 'obs_month', 'mspr', 'fetched_at'],
         "critical_nn": ['symbol', 'obs_year', 'obs_month'],
         "date_col":    "fetched_at",
     },
-    "finnhub_social_sentiment": {
-        "required":    ['symbol', 'timestamp', 'fetched_at'],
-        "critical_nn": ['symbol', 'timestamp'],
-        "date_col":    "timestamp",
-    },
     "finnhub_sec_filings": {
         "required":    ['symbol', 'filing_date', 'form_type', 'fetched_at'],
         "critical_nn": ['symbol', 'filing_date', 'form_type'],
         "date_col":    "filing_date",
-    },
-    "finnhub_earnings_quality": {
-        "required":    ['symbol', 'fetched_at'],
-        "critical_nn": ['symbol'],
-        "date_col":    "fetched_at",
     },
     "finnhub_lobbying": {
         # Finnhub's /stock/lobbying never populates a real per-filing date
@@ -1486,11 +1466,6 @@ SCHEMAS: dict[str, dict] = {
     "finnhub_visa_applications": {
         "required":    ['symbol', 'fetched_at'],
         "critical_nn": ['symbol'],
-        "date_col":    "fetched_at",
-    },
-    "finnhub_economic_calendar": {
-        "required":    ['fetched_at'],
-        "critical_nn": [],
         "date_col":    "fetched_at",
     },
     # USAspending federal contracts (keyless replacement for finnhub_usa_spending)
@@ -1535,49 +1510,9 @@ SCHEMAS: dict[str, dict] = {
         "critical_nn": ['symbol', 'obs_year', 'quarter'],
         "date_col":    "fetched_at",
     },
-    "finnhub_eps_estimates": {
-        "required":    ['symbol', 'date', 'freq', 'eps_estimate', 'fetched_at'],
-        "critical_nn": ['symbol', 'date', 'freq'],
-        "date_col":    "date",
-    },
-    "finnhub_revenue_estimates": {
-        "required":    ['symbol', 'date', 'freq', 'revenue_estimate', 'fetched_at'],
-        "critical_nn": ['symbol', 'date', 'freq'],
-        "date_col":    "date",
-    },
-    "finnhub_ownership": {
-        "required":    ['symbol', 'holder_name', 'shares_held', 'fetched_at'],
-        "critical_nn": ['symbol', 'holder_name'],
-        "date_col":    "fetched_at",
-    },
-    "finnhub_splits": {
-        "required":    ['symbol', 'fetched_at'],
-        "critical_nn": ['symbol'],
-        "date_col":    "fetched_at",
-    },
     "finnhub_peers": {
         "required":    ['symbol', 'peer', 'fetched_at'],
         "critical_nn": ['symbol', 'peer'],
-        "date_col":    "fetched_at",
-    },
-    "finnhub_executives": {
-        "required":    ['symbol', 'fetched_at'],
-        "critical_nn": ['symbol'],
-        "date_col":    "fetched_at",
-    },
-    "finnhub_filing_sentiment": {
-        "required":    ['symbol', 'fetched_at'],
-        "critical_nn": ['symbol'],
-        "date_col":    "fetched_at",
-    },
-    "finnhub_transcripts": {
-        "required":    ['symbol', 'fetched_at'],
-        "critical_nn": ['symbol'],
-        "date_col":    "fetched_at",
-    },
-    "finnhub_company_news_sentiment": {
-        "required":    ['symbol', 'buzz', 'sentiment', 'fetched_at'],
-        "critical_nn": ['symbol'],
         "date_col":    "fetched_at",
     },
     "tiingo_corporate_actions_dividends": {
