@@ -1409,7 +1409,9 @@ def run_pipeline(
         result = subprocess.run(
             cmd, timeout=spec.timeout, capture_output=True,
             text=True, encoding="utf-8",
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            # Unbuffered: piped stdout is block-buffered, and a timeout kill
+            # discards the buffer, so a hung pipeline left an empty failure log.
+            env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"},
         )
         duration = time.time() - t0
         output = (result.stdout or "") + (result.stderr or "")

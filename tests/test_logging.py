@@ -171,10 +171,14 @@ class TestRunPipelineFailureLogging:
         assert "uh oh" in content
 
     def test_timeout_persists_partial_output(self, tmp_path, monkeypatch):
+        # A plain print, as every real pipeline does. With stdout piped, Python
+        # buffers it, and the kill on timeout used to throw the buffer away: every
+        # real timeout log (world_bank, usgs_helium_mcs) read "(no output captured
+        # before timeout)" until run_all started children unbuffered (2026-12-17).
         script_path = self._write_script(
             tmp_path,
             "import time, sys\n"
-            "print('partial progress', flush=True)\n"
+            "print('partial progress')\n"
             "time.sleep(5)\n",
         )
         spec = PipelineSpec(
@@ -189,6 +193,8 @@ class TestRunPipelineFailureLogging:
         assert "log:" in result.note
         log_path = result.note.split("log: ", 1)[1]
         assert os.path.exists(log_path)
+        content = open(log_path, encoding="utf-8").read()
+        assert "partial progress" in content
 
     def test_success_does_not_create_failure_log(self, tmp_path, monkeypatch):
         script_path = self._write_script(tmp_path, "print('all good')\n")
