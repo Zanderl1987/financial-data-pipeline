@@ -20,6 +20,7 @@ Output:
 import argparse
 import datetime
 import os
+import sys
 import time
 
 import pandas as pd
@@ -34,6 +35,12 @@ BASE_DIR = os.path.join("storage", "raw", "world_bank")
 REQUEST_INTERVAL = 0.3
 MAX_RETRIES = 3
 PAGE_SIZE = 1000
+# (connect, read) seconds per request.
+REQUEST_TIMEOUT = (10, 30)
+# Whole-run budget, kept under run_all's 900s kill. When the API is slow (502s,
+# read timeouts) the run used to blow past 900s and was killed with nothing
+# written; now it stops starting new requests here and saves what it has.
+TIME_BUDGET_S = 720
 
 # ---------------------------------------------------------------------------
 # Countries / economies to pull
@@ -97,9 +104,12 @@ INDICATORS = [
     ("SL.GDP.PCAP.EM.KD", "GDP Per Worker Constant USD",   "labor"),
     # --- Fiscal & Government ---
     ("GC.DOD.TOTL.GD.ZS", "Central Govt Debt Pct GDP",     "fiscal"),
-    ("GC.REV.TOTL.GD.ZS", "Revenue Including Grants Pct GDP","fiscal"),
+    # Replaced 2026-12-17 (the old codes never returned a row, which went unnoticed
+    # until failures were reported): GC.REV.TOTL.GD.ZS does not exist, and
+    # GC.BAL.CASH.GD.ZS was archived.
+    ("GC.REV.XGRT.GD.ZS", "Revenue Excluding Grants Pct GDP","fiscal"),
     ("GC.XPN.TOTL.GD.ZS", "Expenditure Pct GDP",           "fiscal"),
-    ("GC.BAL.CASH.GD.ZS", "Cash Surplus Deficit Pct GDP",  "fiscal"),
+    ("GC.NLD.TOTL.GD.ZS", "Net Lending Borrowing Pct GDP", "fiscal"),
     # --- Financial ---
     ("FR.INR.RINR",        "Real Interest Rate Pct",        "financial"),
     ("FR.INR.LNDP",        "Interest Rate Spread",          "financial"),
@@ -117,7 +127,8 @@ INDICATORS = [
     # --- Energy & Environment ---
     ("EG.USE.PCAP.KG.OE",  "Energy Use Per Capita kg",     "energy"),
     ("EG.ELC.ACCS.ZS",     "Access to Electricity Pct",   "energy"),
-    ("EN.ATM.CO2E.PC",     "CO2 Emissions Per Capita MT",  "energy"),
+    # Replaced 2026-12-17: EN.ATM.CO2E.PC was archived (never returned a row here).
+    ("EN.GHG.CO2.PC.CE.AR5", "CO2 Emissions Per Capita t (excl LULUCF)", "energy"),
     ("EG.FEC.RNEW.ZS",     "Renewable Energy Pct Total",   "energy"),
     # --- Technology ---
     ("IT.NET.USER.ZS",     "Internet Users Pct Population","technology"),
@@ -126,27 +137,55 @@ INDICATORS = [
 ]
 
 
-def get_with_backoff(url, params=None):
+def _sleep_before_retry(wait, deadline):
+    """Sleep `wait` seconds unless that would pass the deadline. Return False if
+    there is no time left for another attempt."""
+    if deadline is not None and time.monotonic() + wait >= deadline:
+        return False
+    time.sleep(wait)
+    return True
+
+
+def get_with_backoff(url, params=None, deadline=None):
+    """GET and return the parsed JSON, or None if it could not be fetched.
+
+    429, 5xx and network errors are retried (the API throws bursts of 502s and
+    read timeouts); other HTTP errors are not. No attempt starts past `deadline`
+    (a time.monotonic() value)."""
     for attempt in range(1, MAX_RETRIES + 1):
+        if deadline is not None and time.monotonic() >= deadline:
+            return None
         try:
-            resp = requests.get(url, params=params, timeout=30)
-            if resp.status_code == 200:
-                return resp.json()
-            if resp.status_code == 429:
-                wait = 30 * attempt
-                print(f"  429. Waiting {wait}s.")
-                time.sleep(wait)
-            else:
-                print(f"  HTTP {resp.status_code}: {resp.text[:120]}")
-                return None
+            resp = requests.get(url, params=params, timeout=REQUEST_TIMEOUT)
         except requests.RequestException as exc:
             print(f"  Request error (attempt {attempt}): {exc}")
-            time.sleep(10 * attempt)
+            wait = 10 * attempt
+        else:
+            if resp.status_code == 200:
+                try:
+                    return resp.json()
+                except ValueError:
+                    print(f"  Bad JSON (attempt {attempt}): {resp.text[:120]!r}")
+                    wait = 10 * attempt
+            elif resp.status_code == 429:
+                wait = 30 * attempt
+                print(f"  429 (attempt {attempt}). Waiting {wait}s.")
+            elif resp.status_code >= 500:
+                wait = 10 * attempt
+                print(f"  HTTP {resp.status_code} (attempt {attempt}). Waiting {wait}s.")
+            else:
+                print(f"  HTTP {resp.status_code}: {resp.text[:120]!r}")
+                return None
+        if attempt == MAX_RETRIES or not _sleep_before_retry(wait, deadline):
+            return None
     return None
 
 
-def fetch_indicator(indicator_code, countries, start_year, end_year):
-    """Fetch one indicator for all specified countries in one paginated call."""
+def fetch_indicator(indicator_code, countries, start_year, end_year, deadline=None):
+    """Fetch one indicator for all specified countries in one paginated call.
+
+    Returns (rows, complete). complete is False when a page could not be
+    fetched, so the caller can tell "no data" from "could not look"."""
     country_str = ";".join(countries)
     url = f"{BASE_URL}/country/{country_str}/indicator/{indicator_code}"
     params = {
@@ -158,9 +197,13 @@ def fetch_indicator(indicator_code, countries, start_year, end_year):
 
     all_rows = []
     while True:
-        data = get_with_backoff(url, params)
-        if not data or len(data) < 2:
-            break
+        data = get_with_backoff(url, params, deadline)
+        if data is None:
+            return all_rows, False
+        if not isinstance(data, list) or len(data) < 2:
+            # The API answers a bad request with 200 and [{"message": [...]}].
+            print(f"  Unexpected response: {str(data)[:160]}")
+            return all_rows, False
         meta = data[0] or {}
         records = data[1] or []
         if not records:
@@ -184,14 +227,14 @@ def fetch_indicator(indicator_code, countries, start_year, end_year):
         params["page"] += 1
         time.sleep(REQUEST_INTERVAL)
 
-    return all_rows
+    return all_rows, True
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description="World Bank global macro pipeline")
     parser.add_argument("--backfill", action="store_true",
                         help="Fetch full history from 1960")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     now = datetime.datetime.utcnow()
     today_str = now.strftime("%Y%m%d")
@@ -206,11 +249,21 @@ def main():
     os.makedirs(BASE_DIR, exist_ok=True)
 
     all_rows = []
+    failed = []
+    deadline = time.monotonic() + TIME_BUDGET_S
     # Fetch by indicator, batching all countries per request (WB supports multi-country)
     total = len(INDICATORS)
     for i, (code, name, category) in enumerate(INDICATORS, 1):
+        if time.monotonic() >= deadline:
+            skipped = [c for c, _, _ in INDICATORS[i - 1:]]
+            print(f"  Time budget ({TIME_BUDGET_S}s) used up; skipping {len(skipped)} "
+                  f"indicator(s).")
+            failed.extend(skipped)
+            break
         print(f"  [{i:02d}/{total}] {code} — {name}...")
-        rows = fetch_indicator(code, COUNTRIES, start_year, end_year)
+        rows, complete = fetch_indicator(code, COUNTRIES, start_year, end_year, deadline)
+        if not complete:
+            failed.append(code)
         for row in rows:
             row["indicator_name"] = name
             row["category"] = category
@@ -219,7 +272,7 @@ def main():
 
     if not all_rows:
         print("No data returned.")
-        return
+        return 1 if failed else 0
 
     df = pd.DataFrame(all_rows)
     df["value"] = pd.to_numeric(df["value"], errors="coerce")
@@ -234,8 +287,15 @@ def main():
     print(f"\n-> {path}")
     print(f"   {len(df):,} rows  |  {df['indicator'].nunique()} indicators  "
           f"|  {df['country_code'].nunique()} countries")
+    if failed:
+        # Rows fetched are saved above; earlier runs' values for the failed
+        # indicators stay in raw, so curated keeps them.
+        print(f"\nFAILED to fetch {len(failed)} of {total} indicator(s): "
+              f"{', '.join(failed)}")
+        return 1
     print("\n--- WORLD BANK PIPELINE COMPLETE ---")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
