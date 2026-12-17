@@ -349,8 +349,6 @@ CATALOG: dict[str, str] = {
     "finnhub_quotes":          _glob("finnhub/quotes/**/*.parquet"),
     "finnhub_metrics":         _glob("finnhub/metrics/**/*.parquet"),
     "finnhub_recommendations": _glob("finnhub/recommendations/**/*.parquet"),
-    "finnhub_price_targets":   _glob("finnhub/price_targets/**/*.parquet"),
-    "finnhub_upgrades":        _glob("finnhub/upgrades/**/*.parquet"),
     "finnhub_news":            _glob("finnhub/news/**/*.parquet"),
     # ── Company profile / description (yfinance, broad S&P 500 universe) ────
     "company_profile":         _glob("company_profile/**/*.parquet"),

@@ -110,10 +110,11 @@ PIPELINES: list[PipelineSpec] = [
         file="finnhub_pipeline.py",
         desc="Finnhub profile, quotes, metrics, recommendations, news",
         stage=1,
+        # finnhub_price_targets/finnhub_upgrades removed 2026-12-17: paid-only
+        # endpoints (403), the tables never held a row.
         tables=[
             "finnhub_profile", "finnhub_quotes", "finnhub_metrics",
-            "finnhub_recommendations", "finnhub_price_targets",
-            "finnhub_upgrades", "finnhub_news",
+            "finnhub_recommendations", "finnhub_news",
         ],
         requires_env=["FINNHUB_API_KEY"],
         backfill_args=["--backfill"],

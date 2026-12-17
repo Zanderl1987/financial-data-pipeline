@@ -88,8 +88,6 @@ EXPECTED_TABLES = [
     "finnhub_quotes",
     "finnhub_metrics",
     "finnhub_recommendations",
-    "finnhub_price_targets",
-    "finnhub_upgrades",
     "finnhub_news",
     # Yahoo Finance deep market history
     "market_history",

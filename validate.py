@@ -252,8 +252,6 @@ SCHEMAS: dict[str, dict] = {
     "finnhub_quotes":          {"required": ["symbol", "fetched_at"], "critical_nn": ["symbol"], "date_col": None},
     "finnhub_metrics":         {"required": ["symbol", "fetched_at"], "critical_nn": ["symbol"], "date_col": None},
     "finnhub_recommendations": {"required": ["symbol", "fetched_at"], "critical_nn": ["symbol"], "date_col": None},
-    "finnhub_price_targets":   {"required": ["symbol", "fetched_at"], "critical_nn": ["symbol"], "date_col": None},
-    "finnhub_upgrades":        {"required": ["symbol", "fetched_at"], "critical_nn": ["symbol"], "date_col": None},
     "finnhub_news":            {"required": ["symbol", "fetched_at"], "critical_nn": ["symbol"], "date_col": None},
     "company_profile":         {"required": ["symbol", "company_name", "fetched_at"], "critical_nn": ["symbol"], "date_col": None},
     "yfinance_overview":       {"required": ["symbol", "snapshot_date", "market_cap", "trailing_pe", "fetched_at"],

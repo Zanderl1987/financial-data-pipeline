@@ -26,7 +26,7 @@ finnhub_pipeline.py, finnhub_events_pipeline.py, or dividend_pipeline.py:
 Reuses the shared RateLimiter + get_with_backoff from finnhub_pipeline.py.
 
 Rate limit: 60 req/min free tier. The existing pipeline runs ~7 calls/symbol
-(profile, quote, metrics, recommendations, price_targets, upgrades, news).
+(profile, quote, metrics, recommendations, news).
 This expansion adds ~10 calls/symbol. For 30 DJI symbols that's ~300 extra
 calls = ~5 minutes extra runtime.
 
