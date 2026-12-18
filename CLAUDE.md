@@ -101,6 +101,14 @@ just "exit 1". Individual pipeline `*.py` files have NOT been retrofitted to use
 level first; adopt it in a pipeline directly if you want persisted logs from a manual
 (non-`run_all.py`) run. Tests: `tests/test_logging.py`.
 
+**run_all timeouts count awake time only.** `subprocess.run(timeout=)` is a timed wait, and on
+Windows 8+ those leave out sleep and Modern Standby: on 2026-12-18 yahoo_options showed 169 min
+(wall) but was killed after ~58 awake min, with 112 min in standby. The summary's durations
+are wall time. yahoo_options has an in-pipeline `--time-budget` on the same clock
+(`awake_seconds()`, QueryUnbiasedInterruptTime) that saves partial work before the timeout,
+and `scripts/yahoo_options_watch.py` raises `YAHOO_OPTIONS_WATCH.txt` when it gets close (see
+docs/AUTOMATION.md). A timeout kill loses whatever a pipeline had not yet written.
+
 **Scheduled-job failures:** check `SCHEDULED_TASK_FAIL.txt` at the repo root first. The
 hourly `ClaudeAuto-TaskWatchdog` writes it from each task's last result code, so it also
 catches runs that were killed before their own `*_FAIL.txt` could be written. See

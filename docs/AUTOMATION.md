@@ -122,7 +122,23 @@ Set up 2026-07-06 (by Claude, with Zander's approval).
   `eia_petroleum_futures`, `eia_refiner_margins`. These will show as permanently stale in the
   pipeline-explorer scan **by design**; that is the cost of the quota decision, not a fault.
 - **Failure signal:** `DAILY_PIPELINES_FAIL.txt` at repo root, naming the failed pipelines and
-  the archived report. Auto-clears on the next clean run.
+  the archived report. Auto-clears on the next clean run. (Until 2026-12-18 the list of failed
+  pipelines in it came out empty: its pattern `^\s+FAILED:` never matched run_all's
+  timestamp-prefixed summary lines.) The task's LastTaskResult is 0 even on a FAIL night,
+  because the script never calls `exit`; read the flag and summary log, not the task result.
+- **yahoo_options watch (2026-12-18):** after run_all, the script runs
+  `scripts\yahoo_options_watch.py --since <this run's start>`, which reads the run log
+  `storage\logs\yahoo_options_runs.jsonl` (one JSON line per yahoo_options run) and raises
+  **`YAHOO_OPTIONS_WATCH.txt`** at repo root when tonight's run is missing (killed at the
+  timeout or crashed), stopped at its `--time-budget`, used over 75% of the budget, had over
+  2% of chart requests fail, or planned 25%+ more contracts than the median of the last 7
+  full runs. The flag carries a 7-run table (awake minutes, % of budget, contracts, errors)
+  and clears after a clean run; changes are logged to
+  `storage\quality_reports\yahoo_options_watch_log.txt`. It is a warning, not a failure: it
+  does not change the run's status. Why: yahoo_options went from ~50 contracts on weeknights
+  to ~5,200 every night on 2026-12-10 (36-39 awake min against a 60-min timeout) and was
+  killed on 12-13 and 12-18, losing the symbol in progress. It now stops itself at an 80-min
+  budget and saves what it has; the run_all timeout is 90 min.
 - **HuggingFace syncs:** `run_all.py` syncs the whole curated snapshot at the end of every
   run, so twice a day (this job and the accumulators). The third, from the PC's universe price
   job, ended when that job moved to GitHub Actions on 2026-12-14 (see "universe-prices"):

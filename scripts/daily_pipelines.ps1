@@ -103,8 +103,14 @@ New-Item -ItemType Directory -Force -Path $reportDir | Out-Null
 Set-Location $repo
 # cmd /c does the redirection: PS 5.1 would wrap python's stderr lines in
 # NativeCommandError records and pollute the report
+$started = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 cmd /c "`"$py`" run_all.py --skip $skip > `"$report`" 2>&1"
 $exit = $LASTEXITCODE
+
+# yahoo_options early warning (2026-12-18): raises YAHOO_OPTIONS_WATCH.txt when tonight's
+# run is missing, stopped at its time budget, came close to it, had many request errors,
+# or planned far more contracts than usual. Informational: it does not change $exit.
+cmd /c "`"$py`" scripts\yahoo_options_watch.py --since $started >> `"$report`" 2>&1"
 
 $summary = (Select-String -Path $report -Pattern "PASS.*FAIL.*SKIP" | Select-Object -Last 1).Line
 if (-not $summary) { $summary = "no summary line - run_all.py crashed? (exit=$exit)" }
@@ -114,7 +120,9 @@ if ($exit -eq 0) {
     $status = "OK"
 } else {
     $status = "FAIL"
-    $failed = (Select-String -Path $report -Pattern "^\s+FAILED:" | ForEach-Object { $_.Line.Trim() }) -join "`n"
+    # run_all's summary lines carry a log prefix ("... [WARNING]   FAILED: name -- why"); the
+    # old "^\s+FAILED:" never matched one, so this list came out empty (found 2026-12-18).
+    $failed = (Select-String -Path $report -Pattern "\[WARNING\]\s+FAILED:" | ForEach-Object { ($_.Line -replace "^.*\[WARNING\]\s+", "").Trim() }) -join "`n"
     @(
         "Daily pipeline run FAILED on $stamp (exit=$exit).",
         "",

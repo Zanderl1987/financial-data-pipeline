@@ -251,9 +251,16 @@ PIPELINES: list[PipelineSpec] = [
         # (symbol, expiration_date, strike_price, contract_type, date), so
         # overlapping short pulls accumulate cleanly. Measured 2026-08-11:
         # ~8 min for AAPL alone at --min-oi 500 (1,158 of 2,694 contracts).
-        incremental_args=["--range", "5d", "--min-oi", "500"],
+        # Since 2026-12-10 every night fetches ~5,200 contracts (weeknights used to
+        # see ~50 above the OI cut), 36-39 awake min, and two nights (12-13, 12-18)
+        # hit the old 60-min timeout on a flaky network. The kill lost the symbol in
+        # progress, so the pipeline now stops itself at --time-budget (awake seconds,
+        # like this timeout), saves what it has and exits 1; the timeout sits 10 min
+        # above it as the backstop. scripts/yahoo_options_watch.py flags runs that
+        # stop early or use over 75% of the budget.
+        incremental_args=["--range", "5d", "--min-oi", "500", "--time-budget", "4800"],
         backfill_args=["--range", "max"],
-        timeout=3600,
+        timeout=5400,
     ),
     PipelineSpec(
         name="simfin",
