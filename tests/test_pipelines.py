@@ -23,6 +23,7 @@ PIPELINE_MODULES = [
     "price_history_pipeline",
     "synthetic_options_pipeline",
     "yahoo_options_pipeline",
+    "yfinance_universe_backfill",
     "commodity_macro_pipeline",
     "futures_pipeline",
     "agriculture_pipeline",

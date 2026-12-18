@@ -579,8 +579,6 @@ class TestNoOrphanedTables:
     # Tables written by analytics/tooling rather than a source pipeline.
     # Anything added here needs a reason, not just a green suite.
     NOT_PIPELINE_PRODUCED = {
-        # written by event_backtest.py as a price cache, not fetched
-        "yfinance_universe_prices",
         # Frozen history: its only source (securitiesdb.com) died 2026-10-02 and
         # the pipeline was unwired 2026-11-13. Its funds now land in
         # fund_holdings via issuer pipelines; see run_all.py's note.

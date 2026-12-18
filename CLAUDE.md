@@ -330,6 +330,14 @@ IBES, so `probe()` before building a pipeline, per `data-source-vetting` §2.
   real work and must not be deleted to "force a clean read" -- `curated.py` KEYS gained
   an explicit `finviz_insider` entry (restored 2026-10-05; the key reproduces the
   historical 11,925-row snapshot exactly, so it is verified rather than guessed).
+- **Adjusted prices can't simply be appended.** A new dividend or split changes `adj_close`
+  for every earlier date (AAPL 2026-09-11: 332.27 when stored, 332.02 after the 11-12
+  dividend), so rows fetched before and after an ex-date disagree and the seam reads as a
+  return. `yfinance_universe_backfill.py --incremental` compares the window it fetches with
+  the stored rows and re-fetches the full history of any symbol that no longer matches
+  (`full_refetch_reason()`); curated keeps the newest fetch per (symbol, date). A re-fetch
+  that starts later than the stored history is not written: for delisted or reused tickers
+  Yahoo's "full history" is a stub (AES 1 row; BBBY from 2026-07-17, another company).
 - **Never name a DataFrame column `year` or `month`.** Hive partitioning exposes these as
   virtual columns and silently overwrites your data with the *fetch* date. Use `obs_year`
   or bake a `date` column. (Corrupted fhfa_hpi and fao_* before being caught.)

@@ -15,6 +15,7 @@ endpoint — the table only grows if the pipeline runs regularly (see
 | Pipeline | Tables | What it fetches | Key |
 |---|---|---|---|
 | `price_history_pipeline.py` | `prices` | Core daily OHLCV price history (equities) | — |
+| `yfinance_universe_backfill.py` | `yfinance_universe_prices` | Split/dividend-adjusted daily OHLCV (`close` + `adj_close`) for the Russell 3000 plus every symbol already stored; the strategy catalog's equity panel. Nightly `--incremental` since 2026-12-18 (no refresh job before: most symbols stopped 2026-08-07). Appends new days only while the stored prices still match; a symbol re-based by a dividend or split gets its full history again | — |
 | `yfinance_pipeline.py` | `market_history` | Deep daily history for indices, front-month futures, FX pairs, rate/credit ETFs (`^GSPC` to 1927, `^DJI` to 1992, `CL=F`/`GC=F` to 2000, `TLT`/`HYG` to inception) | — |
 | `futures_pipeline.py` | `futures`, `cot` | Continuous front-month OHLCV for 44 futures contracts + CFTC Commitments of Traders weekly positioning | — |
 | `sector_etf_pipeline.py` | `sector_etfs` | Daily OHLCV for 11 SPDR sector ETFs + 4 broad index ETFs (Schwab) | Schwab OAuth |

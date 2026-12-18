@@ -263,6 +263,22 @@ PIPELINES: list[PipelineSpec] = [
         timeout=5400,
     ),
     PipelineSpec(
+        name="yfinance_universe",
+        file="yfinance_universe_backfill.py",
+        desc="Yahoo split/dividend-adjusted daily OHLCV, Russell 3000 + stored symbols (strategy-catalog equity panel)",
+        # Stage 1: reads only the securities Iceberg table for its universe.
+        # Wired 2026-12-18; until then the table had no refresh job (most symbols
+        # stopped 2026-08-07). --incremental appends new days and re-fetches the full
+        # history of any symbol whose adj_close was re-based by a dividend or split.
+        # Measured 2026-12-18: 50 symbols per request, ~2.4 s for a 14-day window and
+        # ~4 s for full history, so ~3 min a night plus ~1 full batch per ~50 re-based
+        # symbols; a catch-up of every symbol is ~6 min.
+        stage=1,
+        tables=["yfinance_universe_prices"],
+        incremental_args=["--incremental"],
+        timeout=1800,
+    ),
+    PipelineSpec(
         name="simfin",
         file="simfin_pipeline.py",
         desc="SimFin income statements, balance sheets, cash flow for watchlist symbols",

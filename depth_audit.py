@@ -73,10 +73,9 @@ DEPTH_FLOORS: dict[str, dict] = {
                      "credentials; yfinance snapshot is watchlist-only",
     },
     "yfinance_universe_prices": {
-        # No freshness floor: yfinance_universe_backfill.py is a one-shot
-        # backfill with no scheduled refresh (last run 2026-09-12), so a stale
-        # verdict would be an alarm no job can clear.
-        "min_entities": 2000, "first_date_by": "2000-01-01",
+        # Refreshed nightly since 2026-12-18 (run_all yfinance_universe,
+        # --incremental); before that it had no job and stopped at 2026-08-07.
+        "min_entities": 2000, "first_date_by": "2000-01-01", "max_stale_days": 7,
         "why": "strategy-catalog equity universe (us_equity_prices_daily, etf_prices_daily)",
     },
     "fundamentals_quarterly": {
