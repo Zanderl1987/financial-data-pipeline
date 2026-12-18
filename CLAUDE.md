@@ -476,7 +476,9 @@ IBES, so `probe()` before building a pipeline, per `data-source-vetting` §2.
   months behind (newest lobbying year 2025, newest MSFT visa filing 2026-06-23), so
   their incremental window is 365 days (`INCREMENTAL_LOOKBACK`; 90 days caught nothing).
   Their dedup keys were wrong until 2026-12-17 (visa kept 245 of 7,746 cases) and both
-  stored a bare `year`, now `obs_year` (the 22 raw files were rewritten). The Finnhub
+  stored a bare `year`, now `obs_year` (the 22 raw files were rewritten). Visa answers
+  stop at 500 rows (the latest by beginDate, which is what from/to filter on), so
+  `_visa_rows()` halves a window that comes back at the cap (MSFT: 500 -> 2,222). The Finnhub
   pipelines now exit 1 when a feed that always has rows for the Dow 30 comes back empty.
 - **Tiingo corporate-actions add-on is not on the free/Power plan** — `/tiingo/
   corporate-actions/<symbol>/distributions` and `/splits` 403 "symbol likely lacks

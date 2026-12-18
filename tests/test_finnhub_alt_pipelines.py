@@ -197,3 +197,69 @@ def test_curated_keeps_every_visa_case_and_lobbying_filing():
     })
     assert curated._dedup_subset("finnhub_lobbying", lob) == ["symbol", "document_url"]
     assert len(curated.dedup("finnhub_lobbying", lob)) == 2
+
+
+# --- Visa 500-row cap, 2026-12-18 ----------------------------------------------
+# /stock/visa-application returns only the latest 500 rows by beginDate in the
+# window, so GOOGL/AAPL/JPM/MSFT lost the earlier months of a 365-day pull.
+
+def _capped_visa_api(monkeypatch, cases, fail=lambda frm, to: False):
+    """Fake endpoint: rows with beginDate in [from, to], newest 500 only."""
+    import datetime
+    calls = []
+
+    def _get(endpoint, params=None):
+        assert endpoint == "stock/visa-application"
+        frm = datetime.date.fromisoformat(params["from"])
+        to = datetime.date.fromisoformat(params["to"])
+        calls.append((frm, to))
+        if fail(frm, to):
+            return None
+        hits = [c for c in cases if frm <= datetime.date.fromisoformat(c["beginDate"]) <= to]
+        hits.sort(key=lambda c: c["beginDate"], reverse=True)
+        return {"data": hits[:500]}  # the real cap, not fx.VISA_ROW_CAP
+
+    monkeypatch.setattr(fx, "get_with_backoff", _get)
+    return calls
+
+
+def _cases(per_day, days, start="2026-01-01"):
+    import datetime
+    d0 = datetime.date.fromisoformat(start)
+    return [{"symbol": "MSFT", "caseNumber": f"I-{i}-{k}",
+             "beginDate": (d0 + datetime.timedelta(days=i)).isoformat()}
+            for i in range(days) for k in range(per_day)]
+
+
+def test_visa_window_over_the_cap_is_split_until_complete(monkeypatch):
+    cases = _cases(per_day=4, days=365)  # 1,460 cases, ~3x the cap
+    calls = _capped_visa_api(monkeypatch, cases)
+    df = fx.fetch_visa_applications("MSFT", "2026-01-01", "2026-12-31")
+    assert sorted(df["caseNumber"]) == sorted(c["caseNumber"] for c in cases)
+    assert len(calls) < 20
+
+
+def test_visa_window_under_the_cap_is_one_call(monkeypatch):
+    calls = _capped_visa_api(monkeypatch, _cases(per_day=1, days=300))
+    df = fx.fetch_visa_applications("MSFT", "2026-01-01", "2026-12-31")
+    assert len(df) == 300 and len(calls) == 1
+
+
+def test_visa_single_day_at_the_cap_stops_and_warns(monkeypatch, capsys):
+    calls = _capped_visa_api(monkeypatch, _cases(per_day=600, days=1, start="2026-03-03"))
+    df = fx.fetch_visa_applications("MSFT", "2026-03-01", "2026-03-05")
+    assert len(df) == 500
+    assert len(calls) < 10
+    assert "at the cap" in capsys.readouterr().out
+
+
+def test_visa_failed_piece_is_reported_and_the_rest_kept(monkeypatch, capsys):
+    import datetime
+    cases = _cases(per_day=4, days=365)
+    first, last = datetime.date(2026, 1, 1), datetime.date(2026, 12, 31)
+    # the whole window answers (at the cap); its first half fails
+    _capped_visa_api(monkeypatch, cases, fail=lambda frm, to: frm == first and to < last)
+    df = fx.fetch_visa_applications("MSFT", "2026-01-01", "2026-12-31")
+    assert sorted(df["caseNumber"]) == sorted(
+        c["caseNumber"] for c in cases if c["beginDate"] > "2026-07-02")
+    assert "request failed" in capsys.readouterr().out

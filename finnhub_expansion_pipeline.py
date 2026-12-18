@@ -252,15 +252,42 @@ def fetch_uspto_patents(symbol, start_date, end_date):
     return df
 
 
-def fetch_visa_applications(symbol, start_date, end_date):
-    """H1-B and permanent visa applications filed by a company."""
+# /stock/visa-application returns at most this many rows per call: the latest
+# by beginDate (the job start date, which is what from/to filter on, both ends
+# inclusive). Checked 2026-12-17: GOOGL, AAPL, JPM and MSFT hit it on a 365-day
+# window, and MSFT hits it within a single month (Dec 2025).
+VISA_ROW_CAP = 500
+
+
+def _visa_rows(symbol, start, end):
+    """All rows with beginDate in [start, end] (dates). A window that comes
+    back at the cap is split in half until each piece is under it."""
     data = get_with_backoff(
         "stock/visa-application",
-        {"symbol": symbol, "from": start_date, "to": end_date},
+        {"symbol": symbol, "from": _fmt(start), "to": _fmt(end)},
     )
-    if not data or not data.get("data"):
+    if data is None:
+        print(f"  ! visa_applications {symbol} {_fmt(start)}..{_fmt(end)}: request failed")
+        return []
+    rows = data.get("data") or []
+    if len(rows) < VISA_ROW_CAP:
+        return rows
+    if start >= end:
+        print(f"  ! visa_applications {symbol} {_fmt(start)}: {len(rows)} rows on one "
+              f"day, at the cap; some may be missing")
+        return rows
+    mid = start + (end - start) // 2
+    return (_visa_rows(symbol, start, mid)
+            + _visa_rows(symbol, mid + datetime.timedelta(days=1), end))
+
+
+def fetch_visa_applications(symbol, start_date, end_date):
+    """H1-B and permanent visa applications filed by a company."""
+    rows = _visa_rows(symbol,
+                      datetime.date.fromisoformat(start_date),
+                      datetime.date.fromisoformat(end_date))
+    if not rows:
         return None
-    rows = data["data"]
     df = pd.DataFrame(rows)
     df = df.rename(columns=VISA_RENAME)
     if "symbol" not in df.columns:
