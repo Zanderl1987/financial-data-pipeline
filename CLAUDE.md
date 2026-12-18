@@ -445,6 +445,10 @@ IBES, so `probe()` before building a pipeline, per `data-source-vetting` §2.
     as-of date, not the HTTP status.
   - **N-PORT holdings are quarterly with a ~60-day lag.** Use `reporting_period_end`,
     not `snapshot_date`, for anything point-in-time.
+  - **EdgarTools `Fund(ticker)` fails for any ticker starting with "C"** (5.35 reads it
+    as a class ID, C000...): CWGIX never stored a row and logged `'Fund' object has no
+    attribute '_series'` nightly until 2026-12-18. `_edgar_fund_id()` passes the SEC
+    class ID instead.
 - **A pipeline that exits 0 after fetching nothing reads as PASS.** VanEck (a header-row
   move plus `str.contains(compiled_re, case=False)`, which raises) and Global X wrote
   nothing for weeks while `run_all` showed them green. Exit non-zero when zero funds land.

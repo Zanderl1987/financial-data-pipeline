@@ -536,6 +536,23 @@ def fetch_all_bond_etf_holdings(only_tickers: list[str] | None = None) -> list[p
 # ---------------------------------------------------------------------------
 # Mutual Fund Holdings — EdgarTools N-PORT
 # ---------------------------------------------------------------------------
+def _edgar_fund_id(ticker: str) -> str:
+    """The SEC share-class ID for a mutual fund ticker, to pass to Fund().
+
+    EdgarTools 5.35 treats any identifier starting with "C" as a class ID
+    (C000...), so a ticker like CWGIX never matches. It then falls back to a
+    browse-edgar lookup that returns HTTP 400 and hands back a half-built Fund
+    whose get_latest_report() raises "'Fund' object has no attribute '_series'".
+    CWGIX had never stored a row (found 2026-12-18). The class ID names the same
+    fund with no ambiguity. A ticker missing from SEC's list passes through.
+    """
+    from edgar.reference.tickers import get_mutual_fund_tickers
+
+    mf = get_mutual_fund_tickers()
+    hit = mf.loc[mf["ticker"].str.upper() == ticker.upper(), "classId"]
+    return str(hit.iloc[0]) if len(hit) else ticker
+
+
 def fetch_mutual_fund_holdings(ticker: str) -> pd.DataFrame:
     """Fetch mutual fund holdings from SEC N-PORT via EdgarTools."""
     from edgar import Fund, set_identity
@@ -543,7 +560,7 @@ def fetch_mutual_fund_holdings(ticker: str) -> pd.DataFrame:
     set_identity(EDGAR_USER_AGENT)
     log.info("[MF:%s] Fetching N-PORT holdings...", ticker)
 
-    fund = Fund(ticker)
+    fund = Fund(_edgar_fund_id(ticker))
     report = fund.get_latest_report()
 
     if report is None:
