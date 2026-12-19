@@ -459,12 +459,26 @@ IBES, so `probe()` before building a pipeline, per `data-source-vetting` §2.
   - **SSGA SPLG was renamed SPYM** (late Oct 2025); the SPLG file still downloads,
     frozen at 2025-10-29. A holdings file that "works" can be a year old: check its
     as-of date, not the HTTP status.
-  - **N-PORT holdings are quarterly with a ~60-day lag.** Use `reporting_period_end`,
-    not `snapshot_date`, for anything point-in-time.
-  - **EdgarTools `Fund(ticker)` fails for any ticker starting with "C"** (5.35 reads it
-    as a class ID, C000...): CWGIX never stored a row and logged `'Fund' object has no
-    attribute '_series'` nightly until 2026-12-18. `_edgar_fund_id()` passes the SEC
-    class ID instead.
+  - **N-PORT holdings are quarterly with a ~60-day lag.** Use `reporting_period_end`
+    for anything point-in-time. Since 2026-12-19 `snapshot_date` equals it for every
+    `edgar_nport:*` row, and a fund whose filing is already the live one is not
+    rewritten (`iceberg_utils.prepare_nport_rows`). Before that, four pipelines wrote
+    the same quarter nightly under the fetch day: 12.6M of fund_holdings' 34.7M curated
+    rows were 221 fund-quarters stored 5,820 times. curated dates those old copies by
+    period (`_SNAPSHOT_DATE_FROM_PERIOD`), so the newest fetch of each quarter wins.
+  - **Mutual funds: EdgarTools `Fund(...).get_latest_report()` returns the newest NPORT-P
+    of the whole TRUST**, whichever fund filed it (a trust files one per fund). 44 of the
+    53 funds in `MUTUAL_FUND_UNIVERSE` stored a sibling's portfolio for part of their
+    history and 38 still did on 2026-12-18: FXAIX held the Series Total Market Index
+    Fund's, four Fidelity index funds a municipal bond fund's, four Schwab funds a 2010
+    target-date fund's. Fixed 2026-12-19: series ID from SEC's ticker list, EDGAR's
+    company browse by that series ID (lists only that fund's filings), and the parsed
+    report's `series_id` must match. Identical holdings across tickers are right only
+    for share classes of one series (VWELX/VWENX). The wrong files were moved, not
+    deleted, to `storage/quarantine/fund_holdings_wrong_fund_2026-12-19/` (manifest.csv
+    says which fund each held) by `scripts/fix_mf_wrong_fund_history.py`, which also
+    wrote each fund's own filing for those quarters. Earlier (to 2026-12-18) CWGIX never
+    resolved at all: EdgarTools reads a ticker starting with "C" as a class ID.
 - **A pipeline that exits 0 after fetching nothing reads as PASS.** VanEck (a header-row
   move plus `str.contains(compiled_re, case=False)`, which raises) and Global X wrote
   nothing for weeks while `run_all` showed them green. Exit non-zero when zero funds land.

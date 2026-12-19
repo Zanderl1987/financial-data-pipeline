@@ -23,9 +23,10 @@ Vanguard Bond ETF Holdings Pipeline:
   trust's NPORT-P filings newest-first and take the first filing whose own
   report.series_id matches, rather than trusting Fund(ticker).
 
-  Reporting cadence: N-PORT is quarterly with a ~60 day filing lag, so daily
-  runs rewrite the same quarter's numbers until a new one is filed -- expected
-  and harmless (Iceberg overwrite is idempotent per fund_ticker).
+  Reporting cadence: N-PORT is quarterly with a ~60 day filing lag. Rows are
+  dated by the quarter they report (snapshot_date = reporting_period_end), and a
+  run whose filing is already stored writes nothing for that fund
+  (iceberg_utils.prepare_nport_rows).
 
   CLI:
     python vanguard_bond_holdings_pipeline.py                     # all six
@@ -217,7 +218,11 @@ def _parse_report(fund_name: str, ticker: str, report) -> pd.DataFrame:
 
 
 def write_to_iceberg(all_data: list[pd.DataFrame]) -> int:
-    """Write fund holdings to Iceberg, overwriting each fund_ticker partition."""
+    """Write fund holdings to Iceberg, overwriting each fund_ticker partition.
+
+    Returns the rows of this run's data now in the table: rows written plus
+    N-PORT rows skipped because that filing is already stored. 0 means a failure.
+    """
     import pyarrow as pa
     from pyiceberg.catalog import load_catalog
     from pyiceberg.expressions import EqualTo
@@ -247,6 +252,13 @@ def write_to_iceberg(all_data: list[pd.DataFrame]) -> int:
         if col in df.columns:
             df[col] = pd.to_datetime(df[col], errors="coerce").dt.date
     df["fetched_at"] = pd.Timestamp.now(tz="UTC")
+
+    # N-PORT rows: dated by reporting period; a filing already stored is skipped.
+    from iceberg_utils import prepare_nport_rows
+    df, already_stored = prepare_nport_rows(table, df, log)
+    if df.empty:
+        log.info("[Iceberg] Nothing new to write.")
+        return already_stored
 
     arrow_schema = pa.schema([
         pa.field("snapshot_date", pa.date32(), nullable=False),
@@ -328,7 +340,7 @@ def write_to_iceberg(all_data: list[pd.DataFrame]) -> int:
         except Exception as e:
             log.warning("[Iceberg] Verification query failed: %s", e)
 
-    return total_written
+    return total_written + already_stored
 
 
 def main():

@@ -164,6 +164,28 @@ def _backfill_snapshot_date(table: str, df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+# N-PORT holdings are quarterly, but their pipelines stamped snapshot_date with
+# the fetch day until 2026-12-19, so one quarter sits in raw once per night it
+# was fetched (VOO's 09-30 quarter 17 times, ROBO's 07-31 quarter 60). Dated by
+# reporting period, the copies share one batch key and the newest fetch wins.
+# The pipelines now write this date themselves (iceberg_utils.prepare_nport_rows);
+# this dates the copies already on disk. table -> source prefix.
+_SNAPSHOT_DATE_FROM_PERIOD = {"fund_holdings": "edgar_nport:"}
+
+
+def _date_by_reporting_period(table: str, df: pd.DataFrame) -> pd.DataFrame:
+    prefix = _SNAPSHOT_DATE_FROM_PERIOD.get(table)
+    if not prefix or not {"source", "reporting_period_end", "snapshot_date"} <= set(df.columns):
+        return df
+    mask = (df["source"].astype(str).str.startswith(prefix)
+            & df["reporting_period_end"].notna())
+    if not mask.any():
+        return df
+    df = df.copy()
+    df.loc[mask, "snapshot_date"] = df.loc[mask, "reporting_period_end"]
+    return df
+
+
 # ---------------------------------------------------------------------------
 # Natural-key registry
 # ---------------------------------------------------------------------------
@@ -1035,6 +1057,17 @@ def _compact_large_table(table: str) -> "tuple[str, int, int] | None":
         elif missing:
             nulls = ", ".join(f"NULL::VARCHAR AS {c}" for c in missing)
             raw_scan = f"(SELECT *, {nulls} FROM {raw_scan})"
+        if (table in _SNAPSHOT_DATE_FROM_PERIOD
+                and {"source", "reporting_period_end", "snapshot_date"} <= present):
+            # SQL twin of _date_by_reporting_period(), before the batch keys
+            # are read.
+            prefix = _SNAPSHOT_DATE_FROM_PERIOD[table]
+            raw_scan = f"""(
+                SELECT * REPLACE (CASE
+                    WHEN starts_with(source, '{prefix}') AND reporting_period_end IS NOT NULL
+                    THEN reporting_period_end ELSE snapshot_date END AS snapshot_date)
+                FROM {raw_scan}
+            )"""
         if table in _PERIOD_END_TABLES and "period_end" in present:
             # SQL twin of _normalize_period_end(): date-only string before dedup.
             raw_scan = f"""(
@@ -1164,6 +1197,7 @@ def dedup(table: str, df: pd.DataFrame) -> pd.DataFrame:
     df = _normalize_period_end(table, df)
     df = _drop_out_of_order_dates(table, df)
     df = _backfill_snapshot_date(table, df)
+    df = _date_by_reporting_period(table, df)
     df = _drop_zero_bars(table, df)
     if table in _BATCH_KEYS and "fetched_at" in df.columns:
         df = _keep_latest_batch(table, df)

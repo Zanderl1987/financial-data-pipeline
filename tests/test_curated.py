@@ -531,6 +531,54 @@ class TestBatchDedup:
         assert got["snapshot_date"].dtype.kind == expected["snapshot_date"].dtype.kind == "M"
 
 
+
+class TestNportCopiesCollapse:
+    """Nightly copies of one N-PORT quarter (each stamped with its fetch day
+    until 2026-12-19) are one filing: dated by reporting period, the newest
+    fetch wins. Issuer feeds keep every day."""
+
+    def _df(self):
+        q3, q2 = pd.Timestamp("2026-09-30").date(), pd.Timestamp("2026-06-30").date()
+        rows = []
+        for day, t, period in [("2026-11-25", "t1", q2), ("2026-12-17", "t2", q3), ("2026-12-18", "t3", q3)]:
+            for h, v in [("a", 1.0), ("b", 2.0)]:
+                rows.append({"fund_ticker": "VOO", "snapshot_date": pd.Timestamp(day).date(),
+                             "source": "edgar_nport:VOO", "reporting_period_end": period,
+                             "holding_name": h, "market_value_usd": v, "fetched_at": t})
+        for day, t in [("2026-12-17", "t2"), ("2026-12-18", "t3")]:
+            rows.append({"fund_ticker": "AGG", "snapshot_date": pd.Timestamp(day).date(),
+                         "source": "blackrock:AGG", "reporting_period_end": None,
+                         "holding_name": "x", "market_value_usd": 5.0, "fetched_at": t})
+        return pd.DataFrame(rows)
+
+    def test_one_copy_per_quarter_newest_fetch(self):
+        out = curated.dedup("fund_holdings", self._df())
+        voo = out[out.fund_ticker == "VOO"]
+        assert len(voo) == 4
+        assert sorted(map(str, voo.snapshot_date.unique())) == ["2026-06-30", "2026-09-30"]
+        assert set(voo[voo.snapshot_date.astype(str) == "2026-09-30"].fetched_at) == {"t3"}
+
+    def test_issuer_feed_days_are_kept(self):
+        out = curated.dedup("fund_holdings", self._df())
+        assert len(out[out.fund_ticker == "AGG"]) == 2
+
+    def test_duckdb_path_matches_pandas_rule(self, tmp_path, monkeypatch):
+        d = tmp_path / "raw"
+        d.mkdir()
+        df = self._df()
+        for i, (_, part) in enumerate(df.groupby("fetched_at")):
+            part.to_parquet(d / f"f{i}.parquet", index=False)
+        monkeypatch.setitem(curated.q.CATALOG, "fund_holdings", (d / "*.parquet").as_posix())
+        monkeypatch.setattr(curated, "CURATED_ROOT", str(tmp_path / "curated"))
+
+        expected = curated.dedup("fund_holdings", curated._load_raw("fund_holdings"))
+        out_path, raw_rows, curated_rows = curated._compact_large_table("fund_holdings")
+        got = pd.read_parquet(out_path)
+        assert raw_rows == 8 and curated_rows == len(expected) == 6
+        key = lambda f: sorted(zip(f.fund_ticker, pd.to_datetime(f.snapshot_date).dt.date.astype(str),
+                                   f.holding_name, f.fetched_at))
+        assert key(got) == key(expected)
+
 @pytest.mark.parametrize("table", ["prices", "macro", "fundamentals_annual", "schwab_intraday"])
 def test_curated_views_have_no_duplicate_keys(table):
     """If a curated snapshot exists, its natural key must be unique (NULL-safe)."""

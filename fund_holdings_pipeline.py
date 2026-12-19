@@ -204,7 +204,8 @@ BOND_ETF_PID_MAP = {
     },
 }
 
-# Mutual funds to fetch via EdgarTools N-PORT
+# Mutual funds to fetch from SEC N-PORT, matched on series ID (fetch_mutual_fund_holdings).
+# The names are labels only; stored rows carry the filing's own fund name.
 MUTUAL_FUND_UNIVERSE = {
     # --- Vanguard ---
     "VFIAX": "Vanguard 500 Index Fund",
@@ -224,7 +225,7 @@ MUTUAL_FUND_UNIVERSE = {
     "VAIPX": "Vanguard Inflation-Protected Securities Fund",
     "VWIAX": "Vanguard Wellesley Income Fund Admiral",
     "VWENX": "Vanguard Wellington Fund Admiral",
-    "VHCAX": "Vanguard Capital Appreciation Fund",
+    "VHCAX": "Vanguard Capital Opportunity Fund",
     "VTWNX": "Vanguard Target Retirement 2020 Fund",
     "VFIFX": "Vanguard Target Retirement 2050 Fund",
     "VMVAX": "Vanguard Mid-Cap Value Index Fund",
@@ -232,13 +233,13 @@ MUTUAL_FUND_UNIVERSE = {
     "FXAIX": "Fidelity 500 Index Fund",
     "FSKAX": "Fidelity Total Market Index Fund",
     "FTIHX": "Fidelity Total International Index Fund",
-    "FBALX": "Fidelity Blue Chip Growth Fund",
+    "FBALX": "Fidelity Balanced Fund",
     "FCNTX": "Fidelity Contrafund",
     "FSPGX": "Fidelity Large Cap Growth Index Fund",
     "FSMDX": "Fidelity Mid Cap Index Fund",
     "FSSNX": "Fidelity Small Cap Index Fund",
     "FLPSX": "Fidelity Low-Priced Stock Fund",
-    "FFNOX": "Fidelity Four-in-One Index Fund",
+    "FFNOX": "Fidelity Multi-Asset Index Fund",
     "FZROX": "Fidelity ZERO Total Market Index Fund",
     "FNCMX": "Fidelity Nasdaq Composite Index Fund",
     # --- Schwab ---
@@ -261,11 +262,11 @@ MUTUAL_FUND_UNIVERSE = {
     "PRGFX": "T. Rowe Price Growth Stock Fund",
     "PRWCX": "T. Rowe Price Capital Appreciation Fund",
     "PRNHX": "T. Rowe Price New Horizons Fund",
-    "PRMTX": "T. Rowe Price Mid-Cap Growth Fund",
+    "PRMTX": "T. Rowe Price Communications & Technology Fund",
     # --- Dimensional (DFA) ---
-    "DFUVX": "DFA US Vector Equity Fund Institutional",
-    "DFVEX": "DFA US Targeted Value Fund Institutional",
-    "DFEMX": "DFA Emerging Markets Core Equity Fund Institutional",
+    "DFUVX": "DFA U.S. Large Cap Value Portfolio III",
+    "DFVEX": "DFA U.S. Vector Equity Portfolio",
+    "DFEMX": "DFA Emerging Markets Portfolio",
     # --- ETF share classes that resolve correctly through EdgarTools ---
     # EdgarTools' Fund(ticker) resolver is UNRELIABLE for most ETF tickers
     # (it collapses share classes of the same fund family -- BIV/BLV/BSV/VCIT/
@@ -284,9 +285,6 @@ MUTUAL_FUND_UNIVERSE = {
     # name the fund the TICKER is, never what the resolver returned.
 }
 
-# Substring that must appear in the resolved report.name (case-insensitive)
-# before a guarded ETF's holdings are accepted.
-NPORT_ETF_NAME_GUARD: dict[str, str] = {}
 
 
 def _fetch_blackrock_holdings_rows(ticker: str, pid: str, api_params: dict | None = None) -> list:
@@ -536,48 +534,89 @@ def fetch_all_bond_etf_holdings(only_tickers: list[str] | None = None) -> list[p
 # ---------------------------------------------------------------------------
 # Mutual Fund Holdings — EdgarTools N-PORT
 # ---------------------------------------------------------------------------
-def _edgar_fund_id(ticker: str) -> str:
-    """The SEC share-class ID for a mutual fund ticker, to pass to Fund().
+EDGAR_BROWSE_URL = "https://www.sec.gov/cgi-bin/browse-edgar"
 
-    EdgarTools 5.35 treats any identifier starting with "C" as a class ID
-    (C000...), so a ticker like CWGIX never matches. It then falls back to a
-    browse-edgar lookup that returns HTTP 400 and hands back a half-built Fund
-    whose get_latest_report() raises "'Fund' object has no attribute '_series'".
-    CWGIX had never stored a row (found 2026-12-18). The class ID names the same
-    fund with no ambiguity. A ticker missing from SEC's list passes through.
-    """
+
+def _series_id(ticker: str) -> str:
+    """The SEC series ID for a mutual fund ticker, from SEC's own ticker list."""
+    from edgar import set_identity
     from edgar.reference.tickers import get_mutual_fund_tickers
 
+    set_identity(EDGAR_USER_AGENT)   # the list is fetched from SEC on first use
     mf = get_mutual_fund_tickers()
-    hit = mf.loc[mf["ticker"].str.upper() == ticker.upper(), "classId"]
-    return str(hit.iloc[0]) if len(hit) else ticker
+    hit = mf.loc[mf["ticker"].str.upper() == ticker.upper(), "seriesId"]
+    if not len(hit):
+        raise RuntimeError(f"{ticker} is not in SEC's mutual fund ticker list")
+    return str(hit.iloc[0])
+
+
+def series_filings(series_id: str) -> list[tuple[str, str]]:
+    """(form, accession number) of the NPORT-P filings EDGAR lists for one
+    series, newest first: its ten latest, amendments included.
+
+    EDGAR's company browse takes a series ID and lists only that fund's own
+    filings.
+    """
+    r = requests.get(
+        EDGAR_BROWSE_URL,
+        params={"action": "getcompany", "CIK": series_id, "type": "NPORT-P",
+                "dateb": "", "owner": "include", "count": "10", "output": "atom"},
+        headers={"User-Agent": EDGAR_USER_AGENT},
+        timeout=30,
+    )
+    r.raise_for_status()
+    out = []
+    for entry in re.findall(r"<entry>(.*?)</entry>", r.text, re.S):
+        form = re.search(r"<filing-type>([^<]+)</filing-type>", entry)
+        acc = re.search(r"<accession-number>([^<]+)</accession-number>", entry)
+        if form and acc:
+            out.append((form.group(1).strip(), acc.group(1).strip()))
+    return out
+
+
+def _latest_series_filing(series_id: str) -> str:
+    """Accession number of the newest original NPORT-P (amendments passed over)."""
+    for form, acc in series_filings(series_id):
+        if form == "NPORT-P":
+            return acc
+    raise RuntimeError(f"No NPORT-P filing listed for series {series_id}")
+
+
+def series_report(ticker: str, series_id: str, accession: str):
+    """Parse one N-PORT filing, refusing it unless it is this series' own."""
+    from edgar import get_by_accession_number, set_identity
+
+    set_identity(EDGAR_USER_AGENT)
+    report = get_by_accession_number(accession).obj()
+    if report is None:
+        raise RuntimeError(f"No N-PORT report parsed for {ticker}")
+    # The filing list is per series, so this should never fire; it is what
+    # keeps a sibling's holdings out if EDGAR or EdgarTools ever changes.
+    if getattr(report, "series_id", None) != series_id:
+        raise RuntimeError(
+            f"{ticker}: filing is for series {getattr(report, 'series_id', None)!r} "
+            f"({report.name!r}), expected {series_id}"
+        )
+    return report
 
 
 def fetch_mutual_fund_holdings(ticker: str) -> pd.DataFrame:
-    """Fetch mutual fund holdings from SEC N-PORT via EdgarTools."""
-    from edgar import Fund, set_identity
+    """Fetch one mutual fund's holdings from its own newest N-PORT filing.
 
-    set_identity(EDGAR_USER_AGENT)
+    Matched on SEC series ID. Until 2026-12-19 this used EdgarTools'
+    Fund(ticker).get_latest_report(), which returns the newest NPORT-P of the
+    whole TRUST, whichever fund filed it: about 25 of 62 funds stored a sibling's
+    portfolio (FXAIX the Series Total Market Index Fund, four Fidelity index
+    funds a municipal bond fund, four Schwab funds a 2010 target-date fund).
+    """
     log.info("[MF:%s] Fetching N-PORT holdings...", ticker)
+    series_id = _series_id(ticker)
+    report = series_report(ticker, series_id, _latest_series_filing(series_id))
+    return mf_holdings_frame(ticker, report)
 
-    fund = Fund(_edgar_fund_id(ticker))
-    report = fund.get_latest_report()
 
-    if report is None:
-        raise RuntimeError(f"No N-PORT filing found for {ticker}")
-
-    # Name-guard for guarded ETFs: reject a wrong-fund resolution before we
-    # write a sibling fund's holdings (BIV/BLV/BSV/VCIT/VCSH/VCLT all resolve
-    # to a wrong share class of the same family; see ETF_PID_MAP notes).
-    expected = NPORT_ETF_NAME_GUARD.get(ticker)
-    if expected:
-        resolved = (report.name or "").lower()
-        if expected not in resolved:
-            raise RuntimeError(
-                f"{ticker}: name guard failed -- resolved {report.name!r}, "
-                f"expected substring {expected!r}"
-            )
-
+def mf_holdings_frame(ticker: str, report) -> pd.DataFrame:
+    """One parsed N-PORT report as fund_holdings rows."""
     df = report.securities_data()
     if df is None or df.empty:
         raise RuntimeError(f"Empty portfolio for {ticker}")
@@ -670,7 +709,11 @@ def fetch_all_mutual_fund_holdings(only_tickers: list[str] | None = None) -> lis
 # Write to Iceberg (per-fund_ticker overwrite)
 # ---------------------------------------------------------------------------
 def write_to_iceberg(all_data: list[pd.DataFrame]) -> int:
-    """Write fund holdings to Iceberg, overwriting each fund_ticker partition."""
+    """Write fund holdings to Iceberg, overwriting each fund_ticker partition.
+
+    Returns the rows of this run's data now in the table: rows written plus
+    N-PORT rows skipped because that filing is already stored. 0 means a failure.
+    """
     import pyarrow as pa
     from pyiceberg.catalog import load_catalog
     from pyiceberg.expressions import EqualTo
@@ -701,6 +744,13 @@ def write_to_iceberg(all_data: list[pd.DataFrame]) -> int:
         if col in df.columns:
             df[col] = pd.to_datetime(df[col], errors="coerce").dt.date
     df["fetched_at"] = pd.Timestamp.now(tz="UTC")
+
+    # N-PORT rows: dated by reporting period; a filing already stored is skipped.
+    from iceberg_utils import prepare_nport_rows
+    df, already_stored = prepare_nport_rows(table, df, log)
+    if df.empty:
+        log.info("[Iceberg] Nothing new to write.")
+        return already_stored
 
     # Arrow schema matching the Iceberg table
     arrow_schema = pa.schema([
@@ -793,7 +843,7 @@ def write_to_iceberg(all_data: list[pd.DataFrame]) -> int:
         except Exception as e:
             log.warning("[Iceberg] Verification query failed: %s", e)
 
-    return total_written
+    return total_written + already_stored
 
 
 # ---------------------------------------------------------------------------

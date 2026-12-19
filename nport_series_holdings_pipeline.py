@@ -23,9 +23,9 @@ N-PORT Series-Matched ETF Holdings Pipeline:
   vanguard_bond_holdings_pipeline.py, whose helpers this module reuses.
 
   Reporting cadence: N-PORT is quarterly with a ~60-day public lag, so these
-  rows are point-in-time as of `reporting_period_end`, NOT `snapshot_date`.
-  Daily runs rewrite the same quarter until a new one is filed (idempotent:
-  Iceberg overwrite per fund_ticker).
+  rows are point-in-time as of `reporting_period_end`, and snapshot_date is set
+  to it. A daily run whose filing is already stored writes nothing for that fund
+  (iceberg_utils.prepare_nport_rows).
 
   Series/CIK values from SEC company_tickers_mf.json (2026-11-13).
 
@@ -158,6 +158,8 @@ def main() -> int:
     written = write_to_iceberg(frames)
     # Exit non-zero when nothing landed, so run_all reports FAIL instead of a
     # silent PASS -- the failure mode that hid Global X/VanEck for weeks.
+    # `written` counts filings already stored too, so a night with no new
+    # quarter still passes.
     if written == 0:
         log.error("No rows written.")
         return 1

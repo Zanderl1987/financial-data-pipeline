@@ -151,7 +151,11 @@ def parse_robo_holdings(report) -> pd.DataFrame:
 
 
 def write_to_iceberg(df: pd.DataFrame) -> int:
-    """Write ROBO holdings to Iceberg, overwriting the fund_ticker partition."""
+    """Write ROBO holdings to Iceberg, overwriting the fund_ticker partition.
+
+    Returns the rows of this run's data now in the table: rows written plus
+    N-PORT rows skipped because that filing is already stored. 0 means a failure.
+    """
     import pyarrow as pa
     from pyiceberg.catalog import load_catalog
     from pyiceberg.expressions import EqualTo
@@ -178,6 +182,13 @@ def write_to_iceberg(df: pd.DataFrame) -> int:
         if col in df.columns:
             df[col] = pd.to_datetime(df[col], errors="coerce").dt.date
     df["fetched_at"] = pd.Timestamp.now(tz="UTC")
+
+    # N-PORT rows: dated by reporting period; a filing already stored is skipped.
+    from iceberg_utils import prepare_nport_rows
+    df, already_stored = prepare_nport_rows(table, df, log)
+    if df.empty:
+        log.info("[Iceberg] Nothing new to write.")
+        return already_stored
 
     arrow_schema = pa.schema([
         pa.field("snapshot_date", pa.date32(), nullable=False),
@@ -250,7 +261,7 @@ def write_to_iceberg(df: pd.DataFrame) -> int:
         except Exception as e:
             log.warning(f"[Iceberg] Verification query failed: {e}")
 
-    return total_written
+    return total_written + already_stored
 
 
 def main():
