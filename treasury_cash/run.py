@@ -44,9 +44,11 @@ def report(r: pd.DataFrame) -> None:
           f"{r.origin.min():%Y-%m-%d} to {r.origin.max():%Y-%m-%d}. $ billions.")
     print("\nMain measure: error in the projected cash-balance change, averaged over 1-20 business days")
     print(M.path_error(r).round(2).to_string())
-    for b in ("calendar_ly", "calendar", "last_year"):
-        g, lo, hi = M.gain_interval(r, b)
-        print(f"model vs {b}: {g:.2f} less (95% range {lo:.2f} to {hi:.2f}), {100 * g / M.path_error(r)[b]:.1f}% lower")
+    loss = M.origin_loss(r, M.SCORERS)
+    for a, b in (("calendar", "blend"), ("calendar", "model"), ("last_year", "blend"), ("calendar_ly", "blend")):
+        c = M.compare(loss, a, b)
+        print(f"{b} vs {a}: {c['gain']:.2f} lower ({c['pct']:.1f}%), 95% range by month {c['lo_month']:.2f} to "
+              f"{c['hi_month']:.2f}, p={c['p_month']:.3f}; Newey-West p={c['p_hac60']:.3f} (lag 60)")
     print("\nBy year (balance path)")
     print(pd.DataFrame({y: M.path_error(g) for y, g in r.groupby(r.origin.dt.year)}).T.round(1).to_string())
     print("\nDaily flow, mean absolute error by horizon")
@@ -77,8 +79,8 @@ def forecast() -> pd.DataFrame:
     last = p.origin.max()
     tr, now = p[p.y_net.notna()], p[p.origin == last].copy()
     X, Z = tr[FEATURES].astype(float), now[FEATURES].astype(float)
-    now["forecast"] = np.mean([M.gbm(s, "squared_error").fit(X, tr.y_net).predict(Z) for s in range(3)], axis=0)
-    now["forecast"] *= now.unit
+    gb = np.mean([M.gbm(s, "squared_error").fit(X, tr.y_net).predict(Z) for s in range(3)], axis=0)
+    now["forecast"] = (0.5 * gb + 0.5 * M.Calendar(loss="squared_error").fit(tr).predict(now)) * now.unit
     now["cumulative"] = now.forecast.cumsum()
     wf = pd.read_parquet(OUT / "walk_forward.parquet")
     rng = M.error_ranges(wf[wf.origin > wf.origin.max() - pd.DateOffset(years=M.RANGE_YEARS)])

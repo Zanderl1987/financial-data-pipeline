@@ -9,6 +9,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor
+from scipy.stats import norm
 from sklearn.linear_model import QuantileRegressor, Ridge
 
 from .features import CAL, FEATURES, HIST
@@ -80,6 +81,7 @@ def predict_year(p: pd.DataFrame, year: int, seeds: int = 1, ranges: bool = Fals
         out["model"] = f("y_dep") - f("y_wd")
     else:
         out["model"] = np.mean([gbm(s, loss, **kw).fit(X, tr.y_net).predict(Z) for s in range(seeds)], axis=0)
+    out["blend"] = 0.5 * out.model + 0.5 * out.calendar        # the published forecast (see tune.py)
     if ranges:
         for q, c in ((0.1, "low"), (0.9, "high")):
             out[c] = gbm(0, "quantile", quantile=q, **kw).fit(X, tr.y_net).predict(Z)
@@ -88,7 +90,7 @@ def predict_year(p: pd.DataFrame, year: int, seeds: int = 1, ranges: bool = Fals
     return out.rename(columns={"y_net": "actual"})
 
 
-SCORERS = ("zero", "last_year", "calendar", "calendar_ly", "model")
+SCORERS = ("zero", "last_year", "calendar", "calendar_ly", "model", "blend")
 
 
 def path_error(p: pd.DataFrame, cols=SCORERS) -> pd.Series:
@@ -127,34 +129,73 @@ def gain_interval(p: pd.DataFrame, against: str, n: int = 1000, seed: int = 0):
 RANGE_YEARS = 3
 
 
-def with_cumulative(p: pd.DataFrame) -> pd.DataFrame:
+def with_cumulative(p: pd.DataFrame, col: str = "blend") -> pd.DataFrame:
     """Complete 20-day windows only, with the running totals of actual and forecast."""
     q = p.sort_values(["origin", "h"])
     q = q[q.groupby("origin").h.transform("size") == q.h.max()].copy()
     q["cum_actual"] = q.groupby("origin").actual.cumsum()
-    q["cum_model"] = q.groupby("origin").model.cumsum()
+    q["cum_model"] = q.groupby("origin")[col].cumsum()
+    q["fc"] = q[col]
     return q
 
 
-def error_ranges(past: pd.DataFrame) -> pd.DataFrame:
+def error_ranges(past: pd.DataFrame, col: str = "blend") -> pd.DataFrame:
     """10th and 90th percentile of past forecast errors by horizon, for the day and the running total.
     The quantile model's own 80% range held only 57% of 2022-2026 days, so ranges come from errors."""
-    q = with_cumulative(past)
-    e = pd.DataFrame({"h": q.h, "day": q.actual - q.model, "cum": q.cum_actual - q.cum_model})
+    q = with_cumulative(past, col)
+    e = pd.DataFrame({"h": q.h, "day": q.actual - q.fc, "cum": q.cum_actual - q.cum_model})
     return e.groupby("h").quantile([0.1, 0.9]).unstack()
 
 
-def range_coverage(p: pd.DataFrame, years) -> pd.DataFrame:
+def range_coverage(p: pd.DataFrame, years, col: str = "blend") -> pd.DataFrame:
     """Share of outcomes inside the 80% range built from the previous RANGE_YEARS years' errors."""
-    q = with_cumulative(p)
+    q = with_cumulative(p, col)
     out = {}
     for y in years:
         past = p[(p.origin.dt.year >= y - RANGE_YEARS) & (p.origin.dt.year < y)]
         cur = q[q.origin.dt.year == y]
         if past.empty or cur.empty:
             continue
-        r = error_ranges(past)
+        r = error_ranges(past, col)
         inside = lambda k, a, m: (cur[a] - cur[m]).between(cur.h.map(r[(k, 0.1)]), cur.h.map(r[(k, 0.9)]))
-        out[y] = {"day": 100 * inside("day", "actual", "model").mean(),
+        out[y] = {"day": 100 * inside("day", "actual", "fc").mean(),
                   "running total": 100 * inside("cum", "cum_actual", "cum_model").mean()}
     return pd.DataFrame(out).T
+
+
+def origin_loss(p: pd.DataFrame, cols) -> pd.DataFrame:
+    """Per forecast day: balance-path error averaged over horizons 1-20 (complete windows only)."""
+    q = p.sort_values(["origin", "h"])
+    q = q[q.groupby("origin").h.transform("size") == q.h.max()]
+    cum = q.groupby("origin")[["actual", *cols]].cumsum()
+    err = cum[list(cols)].sub(cum.actual, axis=0).abs()
+    return err.groupby(q.origin.to_numpy()).mean()
+
+
+def hac_test(d: np.ndarray, lag: int) -> tuple[float, float]:
+    """Mean of a loss difference, with a Newey-West variance (Bartlett weights): consecutive forecast
+    days share most of their 20-day windows, so their errors are far from independent."""
+    d = np.asarray(d, float)
+    n, e = len(d), d - d.mean()
+    v = e @ e / n
+    for k in range(1, lag + 1):
+        v += 2 * (1 - k / (lag + 1)) * (e[k:] @ e[:-k]) / n
+    t = d.mean() / np.sqrt(v / n)
+    return float(t), float(2 * norm.sf(abs(t)))
+
+
+def compare(loss: pd.DataFrame, a: str, b: str, n: int = 2000, seed: int = 0) -> dict:
+    """How much lower b's error is than a's, with a 95% range from resampling whole months
+    (and whole quarters) and Newey-West p-values at several lags."""
+    d = (loss[a] - loss[b]).sort_index()
+    out = {"gain": d.mean(), "pct": 100 * d.mean() / loss[a].mean(), "days": len(d)}
+    rng = np.random.default_rng(seed)
+    for name, per in (("month", "M"), ("quarter", "Q")):
+        g = d.groupby(d.index.to_period(per)).agg(["sum", "size"]).to_numpy()
+        i = rng.integers(0, len(g), (n, len(g)))
+        boot = g[i, 0].sum(1) / g[i, 1].sum(1)
+        out[f"lo_{name}"], out[f"hi_{name}"] = np.percentile(boot, [2.5, 97.5])
+        out[f"p_{name}"] = float(min(1, 2 * min((boot <= 0).mean(), (boot >= 0).mean())))
+    for lag in (20, 60):
+        out[f"t_hac{lag}"], out[f"p_hac{lag}"] = hac_test(d.to_numpy(), lag)
+    return out

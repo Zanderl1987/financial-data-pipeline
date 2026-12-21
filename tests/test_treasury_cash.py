@@ -109,6 +109,31 @@ def test_training_targets_were_public_before_the_test_year():
     assert tr.target.max() < T("2017-12-29") and te.origin.min() >= T("2018-01-01")
 
 
+def test_published_forecast_is_the_average_of_model_and_calendar():
+    p = pairs(synthetic(end="2018-12-31"))
+    r = M.predict_year(p, 2018)
+    assert np.allclose(r.blend, (r.model + r.calendar) / 2)
+
+
 def test_path_error_compares_running_totals():
     p = pd.DataFrame({"origin": T("2020-01-02"), "h": [1, 2], "actual": [1.0, 1.0], "model": [2.0, 0.0]})
     assert M.path_error(p, ["model"])["model"] == pytest.approx(0.5)     # |1-2|, |2-2|
+
+
+def test_newey_west_widens_for_overlapping_windows():
+    r = np.random.default_rng(1)
+    shocks = r.normal(0, 1, 3020)
+    overlapping = np.convolve(shocks, np.ones(20) / 20, mode="valid") + 0.05   # like 20-day windows
+    t0, _ = M.hac_test(overlapping, 0)
+    t20, p20 = M.hac_test(overlapping, 20)
+    assert abs(t20) < abs(t0) / 3                 # ignoring the overlap overstates significance
+    assert M.hac_test(np.zeros(100) + r.normal(0, 1e-9, 100), 5)[1] > 0.01
+
+
+def test_nested_pick_uses_only_earlier_years():
+    from treasury_cash.tune import nested
+    idx = pd.bdate_range("2015-01-01", "2019-12-31")
+    loss = pd.DataFrame({"a": 1.0, "b": 2.0}, index=idx)
+    loss.loc[idx.year == 2019, "a"] = 100.0       # a is terrible only in the year being scored
+    picked, choice = nested(loss, ["a", "b"])
+    assert choice[2019] == "a" and picked[picked.index.year == 2019].mean() == 100.0

@@ -54,6 +54,9 @@ def calendar(start, end) -> pd.DataFrame:
         since = (c.d.to_numpy() - dd[np.clip(i, 0, None)]).astype("timedelta64[D]").astype(float)
         c[name] = np.where((i >= 0) & (since <= 10), since, -1)   # calendar days since the deadline
     c["fye"] = ((c.mo == 9) & (c.bdom_rev == 1)).astype(int)
+    c["gap_prev"] = c.d.diff().dt.days          # calendar days since the last business day
+    c["gap_next"] = -c.d.diff(-1).dt.days       # and until the next one
+    c["qe"] = (c.mo.isin([3, 6, 9, 12]) & (c.bdom_rev == 1)).astype(int)
     return c[(c.d >= pd.Timestamp(start)) & (c.d <= pd.Timestamp(end))].reset_index(drop=True)
 
 
@@ -63,6 +66,7 @@ HIST = ["ly_bd", "ly_rev", "ly2_bd", "ly_dep", "ly_wd", "lm_bd", "lm_dep", "lm_w
         "r20_dep", "r20_wd", "r20_net", "growth"]
 TRAIL = ["r20_dep", "r20_wd", "r20_net", "growth"]
 FEATURES = ["h"] + CAL + HIST
+EXTRA = ["gap_prev", "gap_next", "qe"]          # tried in tune.py, not in the base model
 
 
 def history(daily: pd.DataFrame) -> pd.DataFrame:
@@ -108,7 +112,7 @@ def pairs(daily: pd.DataFrame, origins=None, horizon: int = H, end=None) -> pd.D
             columns={"d": "origin", "unit_close": "unit"}).reset_index(drop=True)
         jj = j[ok]
         r["h"] = h
-        r = pd.concat([r, cal.iloc[jj][["d"] + CAL + ["net", "dep", "wd"]].reset_index(drop=True)], axis=1)
+        r = pd.concat([r, cal.iloc[jj][["d"] + CAL + EXTRA + ["net", "dep", "wd"]].reset_index(drop=True)], axis=1)
         for name in ("ly_bd", "ly_rev", "ly2_bd", "ly_dep", "ly_wd", "lm_bd", "lm_dep", "lm_wd"):
             v, when = look[name][jj], look[name + "_d"][jj]
             r[name] = np.where(pd.to_datetime(when) <= r.origin.to_numpy(), v, np.nan)   # only if already public
