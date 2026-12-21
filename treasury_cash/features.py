@@ -66,6 +66,7 @@ HIST = ["ly_bd", "ly_rev", "ly2_bd", "ly_dep", "ly_wd", "lm_bd", "lm_dep", "lm_w
         "r20_dep", "r20_wd", "r20_net", "growth"]
 TRAIL = ["r20_dep", "r20_wd", "r20_net", "growth"]
 FEATURES = ["h"] + CAL + HIST
+DUMMY_COLS = ["dow", "mo", "bdom", "bdom_rev", "dom"]   # categories, for models that need them one-hot
 EXTRA = ["gap_prev", "gap_next", "qe"]          # tried in tune.py, not in the base model
 
 

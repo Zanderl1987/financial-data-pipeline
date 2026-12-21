@@ -137,3 +137,24 @@ def test_nested_pick_uses_only_earlier_years():
     loss.loc[idx.year == 2019, "a"] = 100.0       # a is terrible only in the year being scored
     picked, choice = nested(loss, ["a", "b"])
     assert choice[2019] == "a" and picked[picked.index.year == 2019].mean() == 100.0
+
+
+def test_mcs_drops_a_clearly_worse_model_and_keeps_equals():
+    from treasury_cash.compare import mcs
+    r = np.random.default_rng(0)
+    base = r.gamma(2, 10, 1500)
+    loss = pd.DataFrame({"good": base + r.normal(0, 1, 1500), "same": base + r.normal(0, 1, 1500),
+                         "bad": base + 5 + r.normal(0, 1, 1500)})
+    p = mcs(loss, reps=500)
+    assert p["bad"] < 0.10 and p["good"] >= 0.10 and p["same"] >= 0.10
+    # every model gets its own p-value: the last one left has 1, the other equal one less
+    assert p.max() == 1.0 and (p == 1.0).sum() == 1
+
+
+def test_calendar_ar_adds_nothing_when_misses_are_noise():
+    from treasury_cash.compare import _calendar_ar
+    p = pairs(synthetic(end="2018-12-31"))
+    tr, te = M.split(p, 2018)
+    te = te.reset_index(drop=True)
+    gap = _calendar_ar(p, tr, te) - M.Calendar(loss="squared_error").fit(tr).predict(te)
+    assert np.abs(gap).mean() < 0.05                 # white-noise misses: AR correction ~ 0

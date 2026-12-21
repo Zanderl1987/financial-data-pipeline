@@ -12,7 +12,7 @@ from sklearn.ensemble import HistGradientBoostingRegressor
 from scipy.stats import norm
 from sklearn.linear_model import QuantileRegressor, Ridge
 
-from .features import CAL, FEATURES, HIST
+from .features import FEATURES
 
 DEV_YEARS = range(2014, 2022)
 TEST_YEARS = range(2022, 2027)
