@@ -45,15 +45,24 @@ TRIAL_PIPELINES = [
     "coingecko_expansion", "sp500_membership", "treasury_fiscal", "dark_pool", "indeed_hiringlab",
 ]
 
+# Second trial set: need a key (repo secrets), still no reads of the local store. Left out for
+# now: Tiingo, SimFin and Finnhub, whose quotas the PC's nightly run is using.
+KEYED_TRIAL_PIPELINES = [
+    "commodity_macro", "fred_macro_extended", "fred_credit", "fred_rates_gdp", "bea",
+    "gas_prices", "eia", "eia_expansion", "eia_petng_prices", "delisting_reference",
+    "institutional", "sec_filings", "sec_edgar_expansion", "insider_sentiment",
+    "openfda", "bls", "plastics", "fao",
+]
+
 # The trial job runs in this many parallel groups (the workflow's matrix; a test checks it).
 TRIAL_SHARDS = 4
 
 
-def trial_shard(k: int, n: int = TRIAL_SHARDS) -> list[str]:
+def trial_shard(k: int, n: int = TRIAL_SHARDS, keyed: bool = False) -> list[str]:
     """Trial pipelines of group k (1-based) of n."""
     if not 1 <= k <= n:
         raise ValueError(f"shard {k} of {n}")
-    return TRIAL_PIPELINES[k - 1::n]
+    return (KEYED_TRIAL_PIPELINES if keyed else TRIAL_PIPELINES)[k - 1::n]
 
 
 # -- universe price catch-up (Schwab, ~27.7k symbols) -------------------------------------------

@@ -145,6 +145,13 @@ def test_trial_groups_cover_every_trial_once_and_match_the_workflow():
         cloud_jobs.trial_shard(n + 1)
 
 
+@pytest.mark.parametrize("name", cloud_jobs.KEYED_TRIAL_PIPELINES)
+def test_keyed_trials_are_stage1_and_get_their_keys(name):
+    assert SPECS[name].stage == 1
+    passed = set(re.findall(r"inputs\.keyed && secrets\.(\w+)", WORKFLOW))
+    assert set(SPECS[name].requires_env) <= passed
+
+
 def test_trials_only_never_uploads(collect, tmp_path, monkeypatch):
     ran = []
     monkeypatch.setattr(collect, "RAW", tmp_path)

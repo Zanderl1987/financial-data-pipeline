@@ -108,6 +108,7 @@ def main() -> int:
     ap.add_argument("--no-upload", action="store_true", help="run only; upload nothing")
     ap.add_argument("--skip-trials", action="store_true")
     ap.add_argument("--trials-only", type=int, metavar="K", help="run only trial group K; upload nothing")
+    ap.add_argument("--keyed", action="store_true", help="with --trials-only: the set that needs API keys")
     args = ap.parse_args()
 
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")
@@ -117,7 +118,7 @@ def main() -> int:
         return 2
 
     if args.trials_only:
-        summary(run_trials(cloud_jobs.trial_shard(args.trials_only)))
+        summary(run_trials(cloud_jobs.trial_shard(args.trials_only, keyed=args.keyed)))
         return 0  # a trial failure is information, not a broken job
 
     results = {name: run_one(name) for name in cloud_jobs.CLOUD_PIPELINES}

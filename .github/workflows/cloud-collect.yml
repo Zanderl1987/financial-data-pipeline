@@ -17,12 +17,17 @@ on:
         description: "Run only the trial pipelines (output discarded, nothing uploaded)"
         type: boolean
         default: false
+      keyed:
+        description: "With trials_only: the trial set that needs API keys"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: cloud-collect
+  # Trials queue apart from the daily collect, so they can never hold it up.
+  group: cloud-collect${{ inputs.trials_only && format('-trials-{0}', inputs.keyed) || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -101,6 +106,15 @@ jobs:
           cache-dependency-path: requirements-cloud.txt
       - run: pip install -r requirements-cloud.txt
       - name: Run trial group ${{ matrix.shard }}
-        run: python scripts/cloud_collect.py --trials-only ${{ matrix.shard }}
+        # This repo's logs are public and GitHub masks only whole secrets, so also mask the
+        # email address inside EDGAR_USER_AGENT.
+        run: |
+          for word in $EDGAR_USER_AGENT; do case "$word" in *@*) echo "::add-mask::$word";; esac; done
+          python scripts/cloud_collect.py --trials-only ${{ matrix.shard }} ${{ inputs.keyed && '--keyed' || '' }}
         env:
           PYTHONIOENCODING: utf-8
+          FRED_API_KEY: ${{ inputs.keyed && secrets.FRED_API_KEY || '' }}
+          EIA_API_KEY: ${{ inputs.keyed && secrets.EIA_API_KEY || '' }}
+          BEA_API_KEY: ${{ inputs.keyed && secrets.BEA_API_KEY || '' }}
+          NASDAQ_DATA_LINK_API_KEY: ${{ inputs.keyed && secrets.NASDAQ_DATA_LINK_API_KEY || '' }}
+          EDGAR_USER_AGENT: ${{ inputs.keyed && secrets.EDGAR_USER_AGENT || '' }}
