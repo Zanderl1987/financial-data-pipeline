@@ -190,9 +190,11 @@ def run(tables: list[str], publish: bool) -> int:
     failed = False
     for table in tables:
         start = time.monotonic()
-        files = files_for(globs[table], listing)
         old = new = None
         try:
+            if table not in globs:
+                raise ValueError("not a table stored under storage/raw/")
+            files = files_for(globs[table], listing)
             fetch(files, listing)
             old, new = published_rows(table), rebuild(table)
             out = CURATED / table / f"{table}.parquet"

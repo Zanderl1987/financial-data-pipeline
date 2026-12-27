@@ -72,3 +72,18 @@ def test_refuses_a_checkout_that_holds_data(pub, tmp_path, monkeypatch):
     monkeypatch.setattr(pub, "_api", lambda: pytest.fail("went ahead"))
     assert pub.run(["prices"], publish=False) == 2
     assert (tmp_path / "t" / "keep.parquet").exists()
+
+
+def test_one_bad_table_fails_the_job_but_not_the_other_tables(pub, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(pub, "RAW", tmp_path / "raw")
+    monkeypatch.setattr(pub, "CURATED", tmp_path / "curated")
+    monkeypatch.setattr(pub, "_api", lambda: None)
+    monkeypatch.setattr(pub, "list_raw", lambda api: {})
+    monkeypatch.setattr(pub, "table_globs", lambda: {"good": ["g/*.parquet"]})
+    monkeypatch.setattr(pub, "fetch", lambda files, listing: None)
+    monkeypatch.setattr(pub, "published_rows", lambda t: 5)
+    monkeypatch.setattr(pub, "rebuild", lambda t: 6)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    assert pub.run(["typo", "good"], publish=False) == 1
+    out = capsys.readouterr().out
+    assert "| typo | FAIL" in out and "| good | ok | 5 | 6 |" in out
