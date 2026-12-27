@@ -71,7 +71,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [1, 2, 3, 4]
+        group: [1, 2, 3, 4, 5]   # 5 = Schwab
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -97,6 +97,9 @@ jobs:
           EDGAR_USER_AGENT: ${{ secrets.EDGAR_USER_AGENT }}
           SIMFIN_API_KEY: ${{ secrets.SIMFIN_API_KEY }}
           TIINGO_API_KEY: ${{ secrets.TIINGO_API_KEY }}
+          SCHWAB_API_KEY: ${{ matrix.group == 5 && secrets.SCHWAB_API_KEY || '' }}
+          SCHWAB_APP_SECRET: ${{ matrix.group == 5 && secrets.SCHWAB_APP_SECRET || '' }}
+          SCHWAB_TOKENS_DB: ${{ matrix.group == 5 && secrets.SCHWAB_TOKENS_DB || '' }}
 
   # Only on request: shows which cloud_jobs.TRIAL_PIPELINES work from GitHub's servers.
   trials:

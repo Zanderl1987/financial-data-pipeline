@@ -3,7 +3,8 @@ Run the cloud pipelines (GitHub Actions) and upload their raw files to the landi
 
 Each pipeline in cloud_jobs.CLOUD_PIPELINES runs on its own through run_all.py with curated,
 validation and the HF sync turned off (those stay on the PC). Every Parquet file it writes
-under storage/raw/ is uploaded to cloud_jobs.LANDING_REPO at <prefix>/<same path>, in one
+under storage/raw/ is uploaded to cloud_jobs.LANDING_REPO (the private STORE_REPO for the
+Schwab group) at <prefix>/<same path>, in one
 commit with a manifest (runs/<stamp>.json) of each pipeline's result. Logs are NOT uploaded:
 the dataset is public and a log can echo an API key; they stay in the Actions log, where
 GitHub masks secrets.
@@ -13,8 +14,8 @@ whether they work on GitHub's servers. A trial failure never fails the job.
 
 Usage:
     python scripts/cloud_collect.py --shard 1        # the scheduled run: group 1, uploads to raw/
-    python scripts/cloud_collect.py --prefix test    # a test run the PC never pulls
-    python scripts/cloud_collect.py --no-upload      # run only (local check)
+    python scripts/cloud_collect.py --shard 1 --prefix test  # a test run the PC never pulls
+    python scripts/cloud_collect.py --shard 1 --no-upload    # run only (local check)
     python scripts/cloud_collect.py --trials-only 1  # trial group 1 of cloud_jobs.TRIAL_SHARDS
 Exit: 1 if a cloud pipeline failed or the upload failed, else 0.
 """
@@ -66,7 +67,7 @@ def clear_raw() -> None:
         p.unlink()
 
 
-def upload(files: list[Path], manifest: dict, prefix: str, stamp: str) -> None:
+def upload(files: list[Path], manifest: dict, prefix: str, stamp: str, repo: str) -> None:
     from huggingface_hub import CommitOperationAdd, HfApi
 
     api = HfApi(token=os.environ["HF_TOKEN"])
@@ -75,7 +76,7 @@ def upload(files: list[Path], manifest: dict, prefix: str, stamp: str) -> None:
         ops.append(CommitOperationAdd(f"runs/{stamp}.json", json.dumps(manifest, indent=2).encode()))
         try:
             api.create_commit(
-                repo_id=cloud_jobs.LANDING_REPO, repo_type="dataset", operations=ops,
+                repo_id=repo, repo_type="dataset", operations=ops,
                 commit_message=f"cloud collect {stamp}: {len(files)} file(s) to {prefix}/",
             )
             return
@@ -123,7 +124,7 @@ def main() -> int:
     ap.add_argument("--no-upload", action="store_true", help="run only; upload nothing")
     ap.add_argument("--trials-only", type=int, metavar="K", help="run only trial group K; upload nothing")
     ap.add_argument("--shard", type=int, metavar="K",
-                    help="run only group K of cloud_jobs.COLLECT_SHARDS (default: all, one after another)")
+                    help="run group K of cloud_jobs.COLLECT_SHARDS")
     args = ap.parse_args()
 
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -133,17 +134,20 @@ def main() -> int:
         print(f"Refusing to run: {RAW} already holds Parquet. cloud_collect runs only in a fresh checkout.")
         return 2
 
+    if not args.trials_only and not args.shard:
+        ap.error("--shard or --trials-only is required")
     if args.trials_only:
         write_schwab_token()
         summary(run_trials(cloud_jobs.trial_shard(args.trials_only)))
         return 0  # a trial failure is information, not a broken job
 
-    shards = [args.shard] if args.shard else range(1, cloud_jobs.COLLECT_SHARDS + 1)
+    repo = cloud_jobs.collect_repo(args.shard)
+    write_schwab_token()
     results: dict[str, str] = {}
-    for name in [p for k in shards for p in cloud_jobs.collect_shard(k, now.date())]:
+    for name in cloud_jobs.collect_shard(args.shard, now.date()):
         before = len(raw_files())
         results[name] = run_one(name)
-        if results[name] == "PASS" and len(raw_files()) == before:
+        if results[name] == "PASS" and len(raw_files()) == before and name not in cloud_jobs.MAY_BE_EMPTY:
             results[name] = "FAIL (wrote no files)"  # exit 0 with nothing fetched is not a PASS
     files = raw_files()
     manifest = {"stamp": stamp, "prefix": args.prefix, "pipelines": results,
@@ -157,8 +161,8 @@ def main() -> int:
         lines.append("Upload skipped (--no-upload).")
     elif files:
         try:
-            upload(files, manifest, args.prefix, stamp)
-            lines.append(f"Uploaded to {cloud_jobs.LANDING_REPO}/{args.prefix}/.")
+            upload(files, manifest, args.prefix, stamp, repo)
+            lines.append(f"Uploaded to {repo}/{args.prefix}/.")
         except Exception as exc:  # noqa: BLE001 -- reported, and fails the job
             upload_ok = False
             lines.append(f"UPLOAD FAILED: {type(exc).__name__}: {exc}")

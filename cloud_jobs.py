@@ -31,6 +31,9 @@ STORE_REPO = "ZanderL1337/fdp-store"
 # raw/ as a broken cloud job.
 FIRST_RUN = datetime.datetime(2026, 12, 10, 11, 0, tzinfo=datetime.timezone.utc)
 
+# First scheduled run of the Schwab group.
+SCHWAB_FIRST_RUN = datetime.datetime(2026, 12, 28, 11, 0, tzinfo=datetime.timezone.utc)
+
 # Run in the cloud; their files are pulled into the PC's store.
 CLOUD_PIPELINES = [
     "tradingview", "defillama", "finnhub_events", "ibkr_borrow_fee",
@@ -46,21 +49,30 @@ CLOUD_PIPELINES = [
     "sec_filings", "sec_edgar_expansion", "openfda", "bls", "plastics", "fao",
     "metals", "imf_commodities", "coingecko", "usgs_helium_mcs", "simfin", "fed_soma",
     "finnhub_fundamentals", "real_estate", "tiingo_corporate_actions", "eia_hourly_grid",
+    "bea", "finnhub", "finnhub_expansion", "tiingo", "tiingo_fundamentals", "insider_sentiment",
+    "open_meteo", "yahoo_options", "piracy", "company_profile",
+    # Schwab (SCHWAB_PIPELINES below)
+    "schwab_movers", "schwab_quotes", "sector_etfs", "schwab_intraday", "schwab_options",
 ]
+
+# These share one Schwab login and its ~120 requests a minute, so they run one after another in
+# the last collect group. Their raw files go to the PRIVATE store (STORE_REPO), not the landing
+# dataset; cloud_landing copies them from there (STORE_LANDING).
+SCHWAB_PIPELINES = ["schwab_movers", "schwab_quotes", "sector_etfs", "schwab_intraday", "schwab_options"]
+STORE_LANDING = ("raw/schwab/", "raw/sector_etfs/")
+
+# Writes no file on weekends and market holidays, which is not a failure.
+MAY_BE_EMPTY = {"schwab_movers"}
 
 # Weekly or monthly sources: collected only by Sunday's (UTC) run, as they were on the PC.
 SUNDAY_ONLY = {"gas_prices", "eia", "eia_expansion", "eia_petng_prices", "eia_hourly_grid"}
 
 # The daily collect runs in this many parallel groups (the workflow's matrix; a test checks it).
-COLLECT_SHARDS = 4
+COLLECT_SHARDS = 5
 
 # Run in the cloud only to see whether they work there. Their output is discarded; they keep
-# running on the PC. The Schwab ones (stage 2) get the token the universe job uses.
-TRIAL_PIPELINES = [
-    "insider_sentiment", "bea", "agriculture", "finnhub", "finnhub_expansion", "tiingo",
-    "tiingo_fundamentals", "yahoo_options", "piracy", "company_profile", "open_meteo",
-    "sector_etfs", "schwab_quotes", "schwab_movers", "schwab_intraday", "schwab_options",
-]
+# running on the PC.
+TRIAL_PIPELINES = ["bls_expansion", "bls_oes_qcew", "sec_earnings_dates", "congressional_trades"]
 
 # The trial job runs in this many parallel groups (the workflow's matrix; a test checks it).
 TRIAL_SHARDS = 4
@@ -73,9 +85,18 @@ def _shard(names: list[str], k: int, n: int) -> list[str]:
 
 
 def collect_shard(k: int, day: datetime.date, n: int = COLLECT_SHARDS) -> list[str]:
-    """Pipelines the daily collect's group k (1-based) of n runs on a given UTC day."""
+    """Pipelines the daily collect's group k (1-based) of n runs on a given UTC day.
+    The last group is the Schwab one."""
+    if k == n:
+        return list(SCHWAB_PIPELINES)
     sunday = day.weekday() == 6
-    return [p for p in _shard(CLOUD_PIPELINES, k, n) if sunday or p not in SUNDAY_ONLY]
+    others = [p for p in CLOUD_PIPELINES if p not in SCHWAB_PIPELINES]
+    return [p for p in _shard(others, k, n - 1) if sunday or p not in SUNDAY_ONLY]
+
+
+def collect_repo(k: int, n: int = COLLECT_SHARDS) -> str:
+    """Dataset that group k's raw files are uploaded to."""
+    return STORE_REPO if k == n else LANDING_REPO
 
 
 def trial_shard(k: int, n: int = TRIAL_SHARDS) -> list[str]:

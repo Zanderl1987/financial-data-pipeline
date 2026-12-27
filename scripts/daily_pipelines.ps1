@@ -91,7 +91,10 @@ $skip = @(
     "fred_credit", "fred_rates_gdp", "delisting_reference", "institutional", "sec_filings", "sec_edgar_expansion",
     "openfda", "bls", "plastics", "fao",
     "metals", "imf_commodities", "coingecko", "usgs_helium_mcs", "simfin", "fed_soma",
-    "finnhub_fundamentals", "real_estate", "tiingo_corporate_actions"
+    "finnhub_fundamentals", "real_estate", "tiingo_corporate_actions",
+    "bea", "finnhub", "finnhub_expansion", "tiingo", "tiingo_fundamentals", "insider_sentiment",
+    "open_meteo", "yahoo_options", "piracy", "company_profile",
+    "schwab_movers", "schwab_quotes", "sector_etfs", "schwab_intraday", "schwab_options"
 ) -join ","
 
 # The EIA pipelines are skipped daily for their metered key, but skipping them every day left
@@ -118,10 +121,8 @@ $started = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 cmd /c "`"$py`" run_all.py --skip $skip > `"$report`" 2>&1"
 $exit = $LASTEXITCODE
 
-# yahoo_options early warning (2026-12-18): raises YAHOO_OPTIONS_WATCH.txt when tonight's
-# run is missing, stopped at its time budget, came close to it, had many request errors,
-# or planned far more contracts than usual. Informational: it does not change $exit.
-cmd /c "`"$py`" scripts\yahoo_options_watch.py --since $started >> `"$report`" 2>&1"
+# scripts\yahoo_options_watch.py is no longer called here: yahoo_options runs in the cloud since
+# 2026-12-27, so the watch would report every night as missing.
 
 $summary = (Select-String -Path $report -Pattern "PASS.*FAIL.*SKIP" | Select-Object -Last 1).Line
 if (-not $summary) { $summary = "no summary line - run_all.py crashed? (exit=$exit)" }

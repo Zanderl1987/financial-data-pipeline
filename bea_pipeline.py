@@ -36,7 +36,7 @@ BEA_API_KEY      = os.environ.get("BEA_API_KEY", "")
 BASE_URL         = "https://apps.bea.gov/api/data"
 BASE_DIR         = os.path.join("storage", "raw", "bea")
 REQUEST_INTERVAL = 0.7
-MAX_RETRIES      = 3
+MAX_RETRIES      = 5
 
 # (table_name, frequency, description)
 GDP_TABLES = [
@@ -75,7 +75,7 @@ def _get(params):
                 time.sleep(60 * attempt)
             elif resp.status_code >= 500:  # brief 503s are common; giving up dropped whole tables
                 print(f"  HTTP {resp.status_code} (attempt {attempt}/{MAX_RETRIES})")
-                time.sleep(20 * attempt)
+                time.sleep(45 * attempt)
             else:
                 print(f"  HTTP {resp.status_code}: {resp.text[:200]}")
                 return None

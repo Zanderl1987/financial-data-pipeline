@@ -10,6 +10,9 @@ overwritten, so reruns are safe.
 It also fails when the cloud collect has gone quiet: no upload to raw/ for STALE_AFTER means
 the cloud job is broken, and those tables would go stale with nothing else saying so.
 
+The Schwab group's files come from the private store instead (cloud_jobs.STORE_REPO, only the
+STORE_LANDING folders), which needs HF_TOKEN.
+
 The universe price job (universe-prices.yml, Schwab) lands its files here too, under
 raw/prices/. They are not in this spec's `tables`: the nightly run's own `prices` pipeline
 rebuilds curated `prices` after this copies them in, so listing it here would only add a
@@ -27,9 +30,12 @@ Usage:
 
 import argparse
 import datetime
+import os
 import shutil
 import sys
 from pathlib import Path
+
+from dotenv import load_dotenv
 
 import cloud_jobs
 
@@ -46,16 +52,22 @@ def new_files(repo_files: list[str], raw_dir: Path) -> list[str]:
     )
 
 
+def store_files(repo_files: list[str], raw_dir: Path) -> list[str]:
+    """New files of the Schwab group in the private store, which also holds everything else."""
+    return new_files([f for f in repo_files if f.startswith(cloud_jobs.STORE_LANDING)], raw_dir)
+
+
 def last_raw_upload(commits) -> datetime.datetime | None:
     """Time of the newest cloud-collect commit that uploaded to raw/."""
     times = [c.created_at for c in commits if c.title.startswith("cloud collect") and "to raw/" in c.title]
     return max(times) if times else None
 
 
-def staleness_problem(last: datetime.datetime | None, now: datetime.datetime) -> str | None:
+def staleness_problem(last: datetime.datetime | None, now: datetime.datetime,
+                      first_run: datetime.datetime = cloud_jobs.FIRST_RUN) -> str | None:
     """Why the landing data is too old, or None if it is fine."""
     if last is None:
-        if now < cloud_jobs.FIRST_RUN + STALE_AFTER:
+        if now < first_run + STALE_AFTER:
             return None  # the first scheduled cloud run hasn't happened yet
         return "the cloud collect has never uploaded to raw/"
     if now - last > STALE_AFTER:
@@ -107,8 +119,25 @@ def main() -> int:
     else:
         copy_new(todo, RAW, lambda f: hf_hub_download(repo, f, repo_type="dataset"))
 
+    load_dotenv(REPO / ".env")
+    token = os.environ.get("HF_TOKEN")
+    store = cloud_jobs.STORE_REPO
+    todo = store_files(api.list_repo_files(store, repo_type="dataset", token=token), RAW)
+    print(f"{store}: {len(todo)} new Schwab file(s).")
+    if args.dry_run:
+        for f in todo:
+            print(f"  would copy {f}")
+    else:
+        copy_new(todo, RAW, lambda f: hf_hub_download(store, f, repo_type="dataset", token=token))
+
     now = datetime.datetime.now(datetime.timezone.utc)
     failed = False
+    problem = staleness_problem(last_raw_upload(
+        api.list_repo_commits(store, repo_type="dataset", token=token)), now, cloud_jobs.SCHWAB_FIRST_RUN)
+    if problem:
+        print(f"FAIL (Schwab): {problem}. Check group 5 of the cloud-collect workflow "
+              "(a Schwab login that lapsed is the usual cause: scripts/schwab_reauth.py).")
+        failed = True
     problem = staleness_problem(last_raw_upload(api.list_repo_commits(repo, repo_type="dataset")), now)
     if problem:
         print(f"FAIL: {problem}. Check the cloud-collect workflow in GitHub Actions.")

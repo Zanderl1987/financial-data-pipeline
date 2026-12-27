@@ -25,7 +25,7 @@ New-Item -ItemType Directory -Force -Path $reportDir | Out-Null
 Set-Location $repo
 # cmd /c does the redirection: PS 5.1 would wrap python's stderr lines in
 # NativeCommandError records and pollute the report
-cmd /c "`"$py`" run_all.py --only cloud_landing,schwab_quotes,schwab_intraday,schwab_options,schwab_movers > `"$report`" 2>&1"
+cmd /c "`"$py`" run_all.py --only cloud_landing > `"$report`" 2>&1"
 $exit = $LASTEXITCODE
 
 $summary = (Select-String -Path $report -Pattern "PASS.*FAIL.*SKIP" | Select-Object -Last 1).Line

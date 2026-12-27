@@ -22,15 +22,15 @@ WORKFLOW = (ROOT / ".github/workflows/cloud-collect.yml").read_text(encoding="ut
 
 @pytest.mark.parametrize("name", cloud_jobs.CLOUD_PIPELINES + cloud_jobs.TRIAL_PIPELINES)
 def test_cloud_pipelines_do_not_read_the_store(name):
-    # stage 3 reads the store; stage 2 is Schwab, only tried in the cloud so far
-    assert SPECS[name].stage in ((1,) if name in cloud_jobs.CLOUD_PIPELINES else (1, 2))
+    # stage 3 reads the store; stage 2 is Schwab
+    assert SPECS[name].stage in ((1, 2) if name in cloud_jobs.SCHWAB_PIPELINES else (1,))
 
 
 @pytest.mark.parametrize("name", cloud_jobs.CLOUD_PIPELINES + cloud_jobs.TRIAL_PIPELINES)
 def test_workflow_passes_every_key_the_pipeline_needs(name):
     collect, trials = WORKFLOW.split("\n  trials:")
     job = collect if name in cloud_jobs.CLOUD_PIPELINES else trials
-    passed = set(re.findall(r"^ +(\w+): \$\{\{ secrets\.\1 \}\}", job, re.M))
+    passed = set(re.findall(r"^ +(\w+): \$\{\{ (?:matrix\.group == 5 && )?secrets\.\1\b", job, re.M))
     assert set(SPECS[name].requires_env) <= passed
 
 
@@ -43,6 +43,25 @@ def test_collect_groups_cover_every_pipeline_and_match_the_workflow():
     assert set(got) - weekday == cloud_jobs.SUNDAY_ONLY
     groups = re.search(r"group: \[([\d, ]+)\]", WORKFLOW).group(1)
     assert [int(g) for g in groups.split(",")] == list(range(1, n + 1))
+
+
+def test_schwab_runs_alone_in_the_last_group_and_stays_private():
+    n, day = cloud_jobs.COLLECT_SHARDS, datetime.date(2026, 12, 28)
+    assert cloud_jobs.collect_shard(n, day) == cloud_jobs.SCHWAB_PIPELINES
+    assert cloud_jobs.collect_repo(n) == cloud_jobs.STORE_REPO != cloud_jobs.LANDING_REPO
+    assert all(cloud_jobs.collect_repo(k) == cloud_jobs.LANDING_REPO for k in range(1, n))
+    assert f"matrix.group == {n} && secrets.SCHWAB_TOKENS_DB" in WORKFLOW
+    # Every folder those pipelines write is one the PC copies from the store.
+    import query
+    for name in cloud_jobs.SCHWAB_PIPELINES:
+        for table in SPECS[name].tables:
+            assert ("raw/" + query.CATALOG[table].split("/storage/raw/")[1]).startswith(cloud_jobs.STORE_LANDING)
+
+
+def test_landing_takes_only_the_schwab_folders_from_the_store(tmp_path):
+    files = ["raw/schwab/options/a.parquet", "raw/cfpb/complaints/pruned.parquet",
+             "test/schwab/options/b.parquet", "bundles/schwab.tar"]
+    assert landing.store_files(files, tmp_path) == ["raw/schwab/options/a.parquet"]
 
 
 def test_a_pipeline_that_writes_nothing_fails_the_collect(collect, tmp_path, monkeypatch):
