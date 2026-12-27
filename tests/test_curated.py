@@ -197,6 +197,36 @@ class TestSchwabOptionsSnapshotDate:
         assert (raw_rows, curated_rows) == (3, 3)
         assert sorted(out["snapshot_date"]) == ["2026-08-05", "2026-10-01", "2026-10-01"]
 
+    def test_one_day_at_a_time_matches_the_single_pass(self, tmp_path, monkeypatch):
+        # schwab_options outgrew one window over the whole table (2026-12-26).
+        raw = tmp_path / "raw"
+        raw.mkdir()
+        for i, day in enumerate(["2026-10-01", "2026-10-02", "2026-10-02"]):
+            df = self._chain([day]).assign(contract_symbol="AAPL  X", bid=float(i),
+                                           fetched_at=f"{day}T1{i}:00:00")
+            df.to_parquet(raw / f"schwab_options_incremental_{i}.parquet")
+        monkeypatch.setitem(q.CATALOG, "schwab_options",
+                            str(raw / "*.parquet").replace("\\", "/"))
+        monkeypatch.setattr(curated, "_DUCKDB_TEMP_DIR", str(tmp_path / "spill"))
+        got = {}
+        for mode in ("sliced", "single"):
+            if mode == "single":
+                monkeypatch.setattr(curated, "_DEDUP_ONE_AT_A_TIME", {})
+            monkeypatch.setattr(curated, "CURATED_ROOT", str(tmp_path / mode))
+            out_path, raw_rows, curated_rows = curated._compact_large_table("schwab_options")
+            assert (raw_rows, curated_rows) == (3, 2)
+            out = pd.read_parquet(out_path)
+            got[mode] = out[sorted(out.columns)].sort_values("snapshot_date").reset_index(drop=True)
+        assert got["sliced"]["bid"].tolist() == [0.0, 2.0]  # the newest fetch of each day
+        pd.testing.assert_frame_equal(got["sliced"], got["single"])
+        assert not list((tmp_path / "spill").glob("schwab_options_*"))  # parts are cleaned up
+
+    def test_sliced_tables_slice_on_a_key_column(self):
+        # Otherwise two copies of one row could sit in different slices and both survive.
+        for table, col in curated._DEDUP_ONE_AT_A_TIME.items():
+            assert table in curated._LARGE_TABLES and col in curated.KEYS[table]
+            assert table not in curated._BATCH_KEYS and table not in curated._TWO_PASS_TABLES
+
 
 class TestCompactionSafety:
     """A compaction cut off part-way (PC shut down, process killed, out of

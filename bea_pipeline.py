@@ -22,6 +22,7 @@ Outputs:
 import argparse
 import datetime
 import os
+import sys
 import time
 
 import pandas as pd
@@ -72,6 +73,9 @@ def _get(params):
                 return None
             if resp.status_code == 429:
                 time.sleep(60 * attempt)
+            elif resp.status_code >= 500:  # brief 503s are common; giving up dropped whole tables
+                print(f"  HTTP {resp.status_code} (attempt {attempt}/{MAX_RETRIES})")
+                time.sleep(20 * attempt)
             else:
                 print(f"  HTTP {resp.status_code}: {resp.text[:200]}")
                 return None
@@ -135,6 +139,7 @@ def run_group(tables, subdir, label, year_start, year_end, fetched_at, today_str
     os.makedirs(os.path.join(BASE_DIR, subdir), exist_ok=True)
     print(f"[{label}]")
     frames = []
+    missing = []
     for table_id, freq, desc in tables:
         print(f"  {table_id} ({freq}): {desc}")
         df = fetch_nipa(table_id, freq, year_start, year_end)
@@ -143,15 +148,17 @@ def run_group(tables, subdir, label, year_start, year_end, fetched_at, today_str
             print(f"    {len(df):,} rows")
         else:
             print(f"    No data returned")
+            missing.append(table_id)
 
     if not frames:
-        return
+        return missing
 
     combined = pd.concat(frames, ignore_index=True)
     combined["fetched_at"] = fetched_at
     path = write_partitioned(combined, os.path.join(BASE_DIR, subdir),
                              f"bea_{subdir}_{mode}_{today_str}.parquet")
     print(f"  -> {path}  ({len(combined):,} rows)\n")
+    return missing
 
 
 def main():
@@ -174,10 +181,14 @@ def main():
 
     print(f"BEA Pipeline  mode={mode}  years={'all' if args.backfill else f'{year_start}-{year_end}'}\n")
 
-    run_group(GDP_TABLES,     "gdp",     "bea_gdp",     year_start, year_end, fetched_at, today_str, mode)
-    run_group(INCOME_TABLES,  "income",  "bea_income",  year_start, year_end, fetched_at, today_str, mode)
-    run_group(PROFITS_TABLES, "profits", "bea_profits", year_start, year_end, fetched_at, today_str, mode)
+    missing = []
+    for tables, subdir in ((GDP_TABLES, "gdp"), (INCOME_TABLES, "income"), (PROFITS_TABLES, "profits")):
+        missing += run_group(tables, subdir, f"bea_{subdir}", year_start, year_end, fetched_at, today_str, mode)
 
+    if missing:
+        # What arrived is saved; exit 1 so a partial fetch doesn't read as PASS.
+        print(f"FAIL: no data for {', '.join(missing)}")
+        sys.exit(1)
     print("--- BEA PIPELINE COMPLETE ---")
 
 

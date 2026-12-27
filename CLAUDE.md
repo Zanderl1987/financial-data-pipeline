@@ -73,7 +73,7 @@ C:\ProgramData\anaconda3\python.exe generate_eval_report.py --latest <name>   # 
 
 **Compaction is memory-capped and writes atomically (2026-12-15).** An uncapped DuckDB
 dedup of `prices` committed 52 GB on this 31 GB PC and froze it. `curated._duckdb_connect`
-caps memory (8GB; `schwab_options` 12GB), spill (25GB) and writes `<table>.parquet.partial`
+caps memory (8GB), dedups `schwab_options` one day at a time (0.9 GB peak at 26M rows), caps spill (25GB) and writes `<table>.parquet.partial`
 then renames, so a kill or shutdown mid-write leaves the old snapshot. The process runs
 2-5 GB above the cap; measure peak memory before raising one. **Raw `cfpb/complaints` keeps
 one snapshot** (2026-12-16): it held ~106 full copies (57 GB) and their dedup failed nightly

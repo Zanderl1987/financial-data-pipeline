@@ -21,14 +21,38 @@ WORKFLOW = (ROOT / ".github/workflows/cloud-collect.yml").read_text(encoding="ut
 # -- the cloud list stays in step with run_all, the workflow and the PC's job lists ----------
 
 @pytest.mark.parametrize("name", cloud_jobs.CLOUD_PIPELINES + cloud_jobs.TRIAL_PIPELINES)
-def test_cloud_pipelines_are_stage1_specs(name):
-    assert name in SPECS and SPECS[name].stage == 1  # stage 2 is Schwab, stage 3 reads the store
+def test_cloud_pipelines_do_not_read_the_store(name):
+    # stage 3 reads the store; stage 2 is Schwab, only tried in the cloud so far
+    assert SPECS[name].stage in ((1,) if name in cloud_jobs.CLOUD_PIPELINES else (1, 2))
 
 
 @pytest.mark.parametrize("name", cloud_jobs.CLOUD_PIPELINES + cloud_jobs.TRIAL_PIPELINES)
 def test_workflow_passes_every_key_the_pipeline_needs(name):
-    passed = set(re.findall(r"secrets\.(\w+)", WORKFLOW))
+    collect, trials = WORKFLOW.split("\n  trials:")
+    job = collect if name in cloud_jobs.CLOUD_PIPELINES else trials
+    passed = set(re.findall(r"^ +(\w+): \$\{\{ secrets\.\1 \}\}", job, re.M))
     assert set(SPECS[name].requires_env) <= passed
+
+
+def test_collect_groups_cover_every_pipeline_and_match_the_workflow():
+    n = cloud_jobs.COLLECT_SHARDS
+    sunday, monday = datetime.date(2026, 12, 27), datetime.date(2026, 12, 28)
+    got = [p for k in range(1, n + 1) for p in cloud_jobs.collect_shard(k, sunday)]
+    assert sorted(got) == sorted(cloud_jobs.CLOUD_PIPELINES) and len(got) == len(set(got))
+    weekday = {p for k in range(1, n + 1) for p in cloud_jobs.collect_shard(k, monday)}
+    assert set(got) - weekday == cloud_jobs.SUNDAY_ONLY
+    groups = re.search(r"group: \[([\d, ]+)\]", WORKFLOW).group(1)
+    assert [int(g) for g in groups.split(",")] == list(range(1, n + 1))
+
+
+def test_a_pipeline_that_writes_nothing_fails_the_collect(collect, tmp_path, monkeypatch):
+    lines = []
+    monkeypatch.setattr(collect, "RAW", tmp_path)
+    monkeypatch.setattr(collect, "run_one", lambda name: "PASS")
+    monkeypatch.setattr(collect, "summary", lines.extend)
+    monkeypatch.setattr("sys.argv", ["cloud_collect.py", "--shard", "1", "--no-upload"])
+    assert collect.main() == 1
+    assert "FAIL (wrote no files)" in "\n".join(lines)
 
 
 def test_no_pipeline_is_both_cloud_and_trial():
@@ -143,13 +167,6 @@ def test_trial_groups_cover_every_trial_once_and_match_the_workflow():
     assert [int(s) for s in shards.split(",")] == list(range(1, n + 1))
     with pytest.raises(ValueError):
         cloud_jobs.trial_shard(n + 1)
-
-
-@pytest.mark.parametrize("name", cloud_jobs.KEYED_TRIAL_PIPELINES)
-def test_keyed_trials_are_stage1_and_get_their_keys(name):
-    assert SPECS[name].stage == 1
-    passed = set(re.findall(r"inputs\.keyed && secrets\.(\w+)", WORKFLOW))
-    assert set(SPECS[name].requires_env) <= passed
 
 
 def test_trials_only_never_uploads(collect, tmp_path, monkeypatch):

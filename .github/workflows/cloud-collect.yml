@@ -17,17 +17,13 @@ on:
         description: "Run only the trial pipelines (output discarded, nothing uploaded)"
         type: boolean
         default: false
-      keyed:
-        description: "With trials_only: the trial set that needs API keys"
-        type: boolean
-        default: false
 
 permissions:
   contents: read
 
 concurrency:
   # Trials queue apart from the daily collect, so they can never hold it up.
-  group: cloud-collect${{ inputs.trials_only && format('-trials-{0}', inputs.keyed) || '' }}
+  group: cloud-collect${{ inputs.trials_only && '-trials' || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -58,7 +54,7 @@ jobs:
                 --jq ".workflow_runs[] | select(.id != $RUN_ID and (.display_title | endswith(\"(raw)\"))) | .id")
           for id in $ids; do
             ran=$(gh api "repos/$REPO/actions/runs/$id/jobs" \
-                  --jq '[.jobs[] | select(.name == "collect" and .conclusion != "skipped")] | length')
+                  --jq '[.jobs[] | select((.name | startswith("collect")) and .conclusion != "skipped")] | length')
             if [ "$ran" -gt 0 ]; then
               echo "Run $id already collected into raw/ today ($today UTC); not collecting again."
               echo "go=false" >> "$GITHUB_OUTPUT"
@@ -71,7 +67,11 @@ jobs:
     needs: gate
     if: needs.gate.outputs.go == 'true' && !inputs.trials_only
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -81,11 +81,20 @@ jobs:
           cache-dependency-path: requirements-cloud.txt
       - run: pip install -r requirements-cloud.txt
       - name: Collect and upload
-        run: python scripts/cloud_collect.py --skip-trials --prefix "${{ inputs.prefix || 'raw' }}"
+        # This repo's logs are public and GitHub masks only whole secrets, so also mask the
+        # email address inside EDGAR_USER_AGENT.
+        run: |
+          for word in $EDGAR_USER_AGENT; do case "$word" in *@*) echo "::add-mask::$word";; esac; done
+          python scripts/cloud_collect.py --shard ${{ matrix.group }} --prefix "${{ inputs.prefix || 'raw' }}"
         env:
           PYTHONIOENCODING: utf-8
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+          EIA_API_KEY: ${{ secrets.EIA_API_KEY }}
+          BEA_API_KEY: ${{ secrets.BEA_API_KEY }}
+          NASDAQ_DATA_LINK_API_KEY: ${{ secrets.NASDAQ_DATA_LINK_API_KEY }}
+          EDGAR_USER_AGENT: ${{ secrets.EDGAR_USER_AGENT }}
 
   # Only on request: shows which cloud_jobs.TRIAL_PIPELINES work from GitHub's servers.
   trials:
@@ -110,11 +119,17 @@ jobs:
         # email address inside EDGAR_USER_AGENT.
         run: |
           for word in $EDGAR_USER_AGENT; do case "$word" in *@*) echo "::add-mask::$word";; esac; done
-          python scripts/cloud_collect.py --trials-only ${{ matrix.shard }} ${{ inputs.keyed && '--keyed' || '' }}
+          python scripts/cloud_collect.py --trials-only ${{ matrix.shard }}
         env:
           PYTHONIOENCODING: utf-8
-          FRED_API_KEY: ${{ inputs.keyed && secrets.FRED_API_KEY || '' }}
-          EIA_API_KEY: ${{ inputs.keyed && secrets.EIA_API_KEY || '' }}
-          BEA_API_KEY: ${{ inputs.keyed && secrets.BEA_API_KEY || '' }}
-          NASDAQ_DATA_LINK_API_KEY: ${{ inputs.keyed && secrets.NASDAQ_DATA_LINK_API_KEY || '' }}
-          EDGAR_USER_AGENT: ${{ inputs.keyed && secrets.EDGAR_USER_AGENT || '' }}
+          FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+          EIA_API_KEY: ${{ secrets.EIA_API_KEY }}
+          BEA_API_KEY: ${{ secrets.BEA_API_KEY }}
+          NASDAQ_DATA_LINK_API_KEY: ${{ secrets.NASDAQ_DATA_LINK_API_KEY }}
+          EDGAR_USER_AGENT: ${{ secrets.EDGAR_USER_AGENT }}
+          SIMFIN_API_KEY: ${{ secrets.SIMFIN_API_KEY }}
+          TIINGO_API_KEY: ${{ secrets.TIINGO_API_KEY }}
+          SCHWAB_API_KEY: ${{ secrets.SCHWAB_API_KEY }}
+          SCHWAB_APP_SECRET: ${{ secrets.SCHWAB_APP_SECRET }}
+          SCHWAB_TOKENS_DB: ${{ secrets.SCHWAB_TOKENS_DB }}

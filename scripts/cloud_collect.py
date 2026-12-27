@@ -8,11 +8,11 @@ commit with a manifest (runs/<stamp>.json) of each pipeline's result. Logs are N
 the dataset is public and a log can echo an API key; they stay in the Actions log, where
 GitHub masks secrets.
 
-Then each TRIAL pipeline runs with its output discarded, to see whether the source blocks
-GitHub's servers. A trial failure never fails the job.
+With --trials-only, a group of TRIAL pipelines runs instead, with its output discarded, to see
+whether they work on GitHub's servers. A trial failure never fails the job.
 
 Usage:
-    python scripts/cloud_collect.py                  # the scheduled run: uploads to raw/
+    python scripts/cloud_collect.py --shard 1        # the scheduled run: group 1, uploads to raw/
     python scripts/cloud_collect.py --prefix test    # a test run the PC never pulls
     python scripts/cloud_collect.py --no-upload      # run only (local check)
     python scripts/cloud_collect.py --trials-only 1  # trial group 1 of cloud_jobs.TRIAL_SHARDS
@@ -70,12 +70,27 @@ def upload(files: list[Path], manifest: dict, prefix: str, stamp: str) -> None:
     from huggingface_hub import CommitOperationAdd, HfApi
 
     api = HfApi(token=os.environ["HF_TOKEN"])
-    ops = [CommitOperationAdd(f"{prefix}/{p.relative_to(RAW).as_posix()}", str(p)) for p in files]
-    ops.append(CommitOperationAdd(f"runs/{stamp}.json", json.dumps(manifest, indent=2).encode()))
-    api.create_commit(
-        repo_id=cloud_jobs.LANDING_REPO, repo_type="dataset", operations=ops,
-        commit_message=f"cloud collect {stamp}: {len(files)} file(s) to {prefix}/",
-    )
+    for attempt in range(1, 6):
+        ops = [CommitOperationAdd(f"{prefix}/{p.relative_to(RAW).as_posix()}", str(p)) for p in files]
+        ops.append(CommitOperationAdd(f"runs/{stamp}.json", json.dumps(manifest, indent=2).encode()))
+        try:
+            api.create_commit(
+                repo_id=cloud_jobs.LANDING_REPO, repo_type="dataset", operations=ops,
+                commit_message=f"cloud collect {stamp}: {len(files)} file(s) to {prefix}/",
+            )
+            return
+        except Exception as exc:  # noqa: BLE001 -- the groups commit in parallel and can collide
+            if attempt == 5:
+                raise
+            print(f"Upload attempt {attempt} failed ({type(exc).__name__}); retrying.")
+            time.sleep(20 * attempt)
+
+
+def write_schwab_token() -> None:
+    """Put the Schwab login from the SCHWAB_TOKENS_DB secret where the pipelines look for it."""
+    if os.environ.get("SCHWAB_TOKENS_DB"):
+        import cloud_universe_prices
+        cloud_universe_prices.restore_tokens()
 
 
 def summary(lines: list[str]) -> None:
@@ -106,22 +121,30 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     ap.add_argument("--prefix", default="raw", help="folder in the landing dataset (default raw)")
     ap.add_argument("--no-upload", action="store_true", help="run only; upload nothing")
-    ap.add_argument("--skip-trials", action="store_true")
     ap.add_argument("--trials-only", type=int, metavar="K", help="run only trial group K; upload nothing")
-    ap.add_argument("--keyed", action="store_true", help="with --trials-only: the set that needs API keys")
+    ap.add_argument("--shard", type=int, metavar="K",
+                    help="run only group K of cloud_jobs.COLLECT_SHARDS (default: all, one after another)")
     args = ap.parse_args()
 
-    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    stamp = now.strftime("%Y-%m-%dT%H%M%SZ") + (f"-group{args.shard}" if args.shard else "")
     if raw_files():
         # On the PC this would upload (and then delete) the whole local store.
         print(f"Refusing to run: {RAW} already holds Parquet. cloud_collect runs only in a fresh checkout.")
         return 2
 
     if args.trials_only:
-        summary(run_trials(cloud_jobs.trial_shard(args.trials_only, keyed=args.keyed)))
+        write_schwab_token()
+        summary(run_trials(cloud_jobs.trial_shard(args.trials_only)))
         return 0  # a trial failure is information, not a broken job
 
-    results = {name: run_one(name) for name in cloud_jobs.CLOUD_PIPELINES}
+    shards = [args.shard] if args.shard else range(1, cloud_jobs.COLLECT_SHARDS + 1)
+    results: dict[str, str] = {}
+    for name in [p for k in shards for p in cloud_jobs.collect_shard(k, now.date())]:
+        before = len(raw_files())
+        results[name] = run_one(name)
+        if results[name] == "PASS" and len(raw_files()) == before:
+            results[name] = "FAIL (wrote no files)"  # exit 0 with nothing fetched is not a PASS
     files = raw_files()
     manifest = {"stamp": stamp, "prefix": args.prefix, "pipelines": results,
                 "files": [p.relative_to(RAW).as_posix() for p in files]}
@@ -139,10 +162,6 @@ def main() -> int:
         except Exception as exc:  # noqa: BLE001 -- reported, and fails the job
             upload_ok = False
             lines.append(f"UPLOAD FAILED: {type(exc).__name__}: {exc}")
-
-    if not args.skip_trials and cloud_jobs.TRIAL_PIPELINES:
-        clear_raw()
-        lines += run_trials(cloud_jobs.TRIAL_PIPELINES)
 
     summary(lines)
     return 0 if upload_ok and all(r == "PASS" for r in results.values()) else 1

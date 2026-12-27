@@ -198,6 +198,7 @@ PIPELINES: list[PipelineSpec] = [
         desc="IMF Primary Commodity Prices — 14 series across 4 categories",
         stage=1,
         tables=["imf_commodities"],
+        requires_env=["FRED_API_KEY"],
         backfill_args=["--backfill"],
         timeout=600,
     ),
@@ -207,6 +208,7 @@ PIPELINES: list[PipelineSpec] = [
         desc="Metals spot prices (FRED) — copper, aluminum, nickel, lead, iron ore, tin",
         stage=1,
         tables=["metals_spot"],
+        requires_env=["FRED_API_KEY"],
         backfill_args=["--backfill"],
         timeout=600,
     ),
@@ -387,7 +389,7 @@ PIPELINES: list[PipelineSpec] = [
         stage=1,
         tables=["crypto_market", "crypto_history"],
         backfill_args=["--backfill"],
-        timeout=600,
+        timeout=2400,  # 84 s on the PC; GitHub's shared addresses hit the rate limit and back off
     ),
     PipelineSpec(
         name="forex",
@@ -1459,7 +1461,9 @@ def run_pipeline(
                               f"exit {result.returncode} -- log: {fail_path}")
     except subprocess.TimeoutExpired as exc:
         duration = time.time() - t0
-        output = (exc.stdout or "") + (exc.stderr or "")
+        # On Linux the captured output of a timeout is bytes even with text=True.
+        output = "".join(s.decode("utf-8", "replace") if isinstance(s, bytes) else s
+                         for s in (exc.stdout, exc.stderr) if s)
         if output:
             _echo(output)
         log.error("%s timed out after %ds", spec.name, spec.timeout)

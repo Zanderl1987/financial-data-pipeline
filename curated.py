@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import sys
 import tempfile
 
@@ -554,12 +555,12 @@ def _write_snapshot(df: pd.DataFrame, out_path: str) -> None:
 # the temp directory instead. The cap does not cover everything: the process
 # runs 2-5 GB above it. Measured 2026-12-15 (process peaks in brackets):
 # prices runs out at 4GB, finishes at 8GB (11.5 GB); fundamentals_quarterly
-# finishes at 8GB (12.8 GB) but passed 16 GB at 12GB; schwab_options (19.9M
-# rows, almost no duplicates) runs out at 8GB and finishes at 12GB (13.6 GB).
+# finishes at 8GB (12.8 GB) but passed 16 GB at 12GB; schwab_options no longer
+# fits in one window at all: see _DEDUP_ONE_AT_A_TIME (0.9 GB peak, 2026-12-27).
 # The spill cap keeps a failing table from filling the disk: the
 # cfpb_complaints attempt wrote ~60 GB of spill before failing.
 _DUCKDB_MEMORY_LIMIT = os.environ.get("FDP_DUCKDB_MEMORY_LIMIT", "8GB")
-_DUCKDB_MEMORY_BY_TABLE = {"schwab_options": "12GB"}
+_DUCKDB_MEMORY_BY_TABLE: "dict[str, str]" = {}
 _DUCKDB_MAX_SPILL = os.environ.get("FDP_DUCKDB_MAX_SPILL", "25GB")
 _DUCKDB_THREADS = int(os.environ.get("FDP_DUCKDB_THREADS", "16"))
 
@@ -589,6 +590,12 @@ _TWO_PASS_TABLES = {"fundamentals_quarterly", "fundamentals_annual",
                     # Full re-download every run, like the sector table:
                     # 11.1M raw -> 127k (98.8%), 6.0 GB through pandas.
                     "indeed_job_postings_state"}
+
+# Tables deduped one value of this key column at a time, so memory follows the biggest
+# single day, not the whole table. schwab_options gains ~530k rows a day: one window over
+# all of it ran out at 12GB on 2026-12-26 (26M rows) and crashed DuckDB on 12-27.
+# Must be a KEYS column: rows with different values can then never be duplicates.
+_DEDUP_ONE_AT_A_TIME = {"schwab_options": "snapshot_date"}
 _DUCKDB_TEMP_DIR = os.path.join(tempfile.gettempdir(), "fdp_duckdb_spill")
 
 
@@ -1043,6 +1050,7 @@ def _compact_large_table(table: str) -> "tuple[str, int, int] | None":
         )"""
     predicates = [p for p in [_sanity_sql_predicate(table)] if p]
 
+    parts_dir = None
     con = _duckdb_connect(table)
     try:
         # A key column added after data accumulated (schwab_options'
@@ -1123,6 +1131,23 @@ def _compact_large_table(table: str) -> "tuple[str, int, int] | None":
             """
         select_sql = _backadjust_sql(table, deduped, con) or deduped
         partial = _partial_path(out_path)
+        slice_col = _DEDUP_ONE_AT_A_TIME.get(table)
+        if slice_col:
+            parts_dir = tempfile.mkdtemp(prefix=f"{table}_", dir=_DUCKDB_TEMP_DIR)
+            values = [r[0] for r in con.execute(
+                f"SELECT DISTINCT {slice_col} FROM {source} ORDER BY 1").fetchall()]
+            for i, value in enumerate(values):
+                part_sql = f"""
+                    SELECT * EXCLUDE (_rn) FROM (
+                        SELECT *, ROW_NUMBER() OVER (
+                            PARTITION BY {partition_cols} ORDER BY fetched_at DESC NULLS LAST
+                        ) AS _rn
+                        FROM {source} WHERE {slice_col} IS NOT DISTINCT FROM $value
+                    ) WHERE _rn = 1"""
+                con.execute(f"COPY ({part_sql}) TO '{parts_dir}/{i:05d}.parquet' "
+                            "(FORMAT PARQUET, COMPRESSION SNAPPY)", {"value": value})
+            if values:
+                select_sql = f"SELECT * FROM read_parquet('{parts_dir}/*.parquet')"
         try:
             con.execute(f"""
                 COPY ({select_sql}) TO '{partial}'
@@ -1137,6 +1162,8 @@ def _compact_large_table(table: str) -> "tuple[str, int, int] | None":
             raise
     finally:
         con.close()
+        if parts_dir:
+            shutil.rmtree(parts_dir, ignore_errors=True)
     return out_path, raw_rows, curated_rows
 
 

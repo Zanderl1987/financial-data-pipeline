@@ -30,39 +30,55 @@ LANDING_REPO = "ZanderL1337/fdp-cloud-landing"
 FIRST_RUN = datetime.datetime(2026, 12, 10, 11, 0, tzinfo=datetime.timezone.utc)
 
 # Run in the cloud; their files are pulled into the PC's store.
-CLOUD_PIPELINES = ["tradingview", "defillama", "finnhub_events", "ibkr_borrow_fee"]
-
-# Run in the cloud only to see whether the source blocks GitHub's servers. Their output is
-# discarded; they keep running on the PC.
-TRIAL_PIPELINES = [
-    "finviz", "short_interest", "retail_sentiment",
-    # Added 2026-12-27: stage 1, no key, no reads of the local store.
-    "futures", "treasury", "world_bank", "worldbank_pink_sheet", "imf_commodities", "metals",
-    "noaa_climate", "usda_beef", "stockanalysis", "coingecko", "forex", "oecd", "ecb",
-    "usgs_minerals", "usgs_helium_mcs", "gem_trackers", "epa_fuel", "fama_french", "shiller",
-    "cboe", "cboe_strategy", "policy_rates", "fdic", "fear_greed", "treasury_curve",
-    "usaspending", "wikipedia", "treasury_tic", "google_trends", "yfinance", "tsa",
-    "coingecko_expansion", "sp500_membership", "treasury_fiscal", "dark_pool", "indeed_hiringlab",
+CLOUD_PIPELINES = [
+    "tradingview", "defillama", "finnhub_events", "ibkr_borrow_fee",
+    # Moved 2026-12-27, after a trial on GitHub's servers matched the PC's row counts.
+    "finviz", "short_interest", "retail_sentiment", "futures", "treasury", "world_bank",
+    "worldbank_pink_sheet", "noaa_climate", "usda_beef", "stockanalysis", "forex", "oecd", "ecb",
+    "usgs_minerals", "gem_trackers", "epa_fuel", "fama_french", "shiller", "cboe",
+    "cboe_strategy", "policy_rates", "fdic", "fear_greed", "treasury_curve", "usaspending",
+    "wikipedia", "treasury_tic", "google_trends", "yfinance", "tsa", "coingecko_expansion",
+    "sp500_membership", "treasury_fiscal", "dark_pool", "indeed_hiringlab",
+    "commodity_macro", "fred_macro_extended", "fred_credit", "fred_rates_gdp", "gas_prices",
+    "eia", "eia_expansion", "eia_petng_prices", "delisting_reference", "institutional",
+    "sec_filings", "sec_edgar_expansion", "openfda", "bls", "plastics", "fao",
 ]
 
-# Second trial set: need a key (repo secrets), still no reads of the local store. Left out for
-# now: Tiingo, SimFin and Finnhub, whose quotas the PC's nightly run is using.
-KEYED_TRIAL_PIPELINES = [
-    "commodity_macro", "fred_macro_extended", "fred_credit", "fred_rates_gdp", "bea",
-    "gas_prices", "eia", "eia_expansion", "eia_petng_prices", "delisting_reference",
-    "institutional", "sec_filings", "sec_edgar_expansion", "insider_sentiment",
-    "openfda", "bls", "plastics", "fao",
+# Weekly or monthly sources: collected only by Sunday's (UTC) run, as they were on the PC.
+SUNDAY_ONLY = {"gas_prices", "eia", "eia_expansion", "eia_petng_prices"}
+
+# The daily collect runs in this many parallel groups (the workflow's matrix; a test checks it).
+COLLECT_SHARDS = 4
+
+# Run in the cloud only to see whether they work there. Their output is discarded; they keep
+# running on the PC. The Schwab ones (stage 2) get the token the universe job uses.
+TRIAL_PIPELINES = [
+    "metals", "imf_commodities", "insider_sentiment", "bea", "coingecko", "usgs_helium_mcs",
+    "agriculture", "finnhub", "finnhub_expansion", "finnhub_fundamentals", "simfin", "tiingo",
+    "tiingo_corporate_actions", "tiingo_fundamentals", "fed_soma", "yahoo_options", "piracy",
+    "real_estate", "company_profile", "open_meteo", "eia_hourly_grid",
+    "sector_etfs", "schwab_quotes", "schwab_movers", "schwab_intraday", "schwab_options",
 ]
 
 # The trial job runs in this many parallel groups (the workflow's matrix; a test checks it).
 TRIAL_SHARDS = 4
 
 
-def trial_shard(k: int, n: int = TRIAL_SHARDS, keyed: bool = False) -> list[str]:
-    """Trial pipelines of group k (1-based) of n."""
+def _shard(names: list[str], k: int, n: int) -> list[str]:
     if not 1 <= k <= n:
         raise ValueError(f"shard {k} of {n}")
-    return (KEYED_TRIAL_PIPELINES if keyed else TRIAL_PIPELINES)[k - 1::n]
+    return names[k - 1::n]
+
+
+def collect_shard(k: int, day: datetime.date, n: int = COLLECT_SHARDS) -> list[str]:
+    """Pipelines the daily collect's group k (1-based) of n runs on a given UTC day."""
+    sunday = day.weekday() == 6
+    return [p for p in _shard(CLOUD_PIPELINES, k, n) if sunday or p not in SUNDAY_ONLY]
+
+
+def trial_shard(k: int, n: int = TRIAL_SHARDS) -> list[str]:
+    """Trial pipelines of group k (1-based) of n."""
+    return _shard(TRIAL_PIPELINES, k, n)
 
 
 # -- universe price catch-up (Schwab, ~27.7k symbols) -------------------------------------------
