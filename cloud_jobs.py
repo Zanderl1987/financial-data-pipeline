@@ -44,10 +44,12 @@ CLOUD_PIPELINES = [
     "commodity_macro", "fred_macro_extended", "fred_credit", "fred_rates_gdp", "gas_prices",
     "eia", "eia_expansion", "eia_petng_prices", "delisting_reference", "institutional",
     "sec_filings", "sec_edgar_expansion", "openfda", "bls", "plastics", "fao",
+    "metals", "imf_commodities", "coingecko", "usgs_helium_mcs", "simfin", "fed_soma",
+    "finnhub_fundamentals", "real_estate", "tiingo_corporate_actions", "eia_hourly_grid",
 ]
 
 # Weekly or monthly sources: collected only by Sunday's (UTC) run, as they were on the PC.
-SUNDAY_ONLY = {"gas_prices", "eia", "eia_expansion", "eia_petng_prices"}
+SUNDAY_ONLY = {"gas_prices", "eia", "eia_expansion", "eia_petng_prices", "eia_hourly_grid"}
 
 # The daily collect runs in this many parallel groups (the workflow's matrix; a test checks it).
 COLLECT_SHARDS = 4
@@ -55,10 +57,8 @@ COLLECT_SHARDS = 4
 # Run in the cloud only to see whether they work there. Their output is discarded; they keep
 # running on the PC. The Schwab ones (stage 2) get the token the universe job uses.
 TRIAL_PIPELINES = [
-    "metals", "imf_commodities", "insider_sentiment", "bea", "coingecko", "usgs_helium_mcs",
-    "agriculture", "finnhub", "finnhub_expansion", "finnhub_fundamentals", "simfin", "tiingo",
-    "tiingo_corporate_actions", "tiingo_fundamentals", "fed_soma", "yahoo_options", "piracy",
-    "real_estate", "company_profile", "open_meteo", "eia_hourly_grid",
+    "insider_sentiment", "bea", "agriculture", "finnhub", "finnhub_expansion", "tiingo",
+    "tiingo_fundamentals", "yahoo_options", "piracy", "company_profile", "open_meteo",
     "sector_etfs", "schwab_quotes", "schwab_movers", "schwab_intraday", "schwab_options",
 ]
 

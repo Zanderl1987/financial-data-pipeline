@@ -95,6 +95,8 @@ jobs:
           BEA_API_KEY: ${{ secrets.BEA_API_KEY }}
           NASDAQ_DATA_LINK_API_KEY: ${{ secrets.NASDAQ_DATA_LINK_API_KEY }}
           EDGAR_USER_AGENT: ${{ secrets.EDGAR_USER_AGENT }}
+          SIMFIN_API_KEY: ${{ secrets.SIMFIN_API_KEY }}
+          TIINGO_API_KEY: ${{ secrets.TIINGO_API_KEY }}
 
   # Only on request: shows which cloud_jobs.TRIAL_PIPELINES work from GitHub's servers.
   trials:

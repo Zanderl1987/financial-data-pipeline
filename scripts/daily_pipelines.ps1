@@ -89,7 +89,9 @@ $skip = @(
     "wikipedia", "treasury_tic", "google_trends", "yfinance", "tsa", "coingecko_expansion",
     "sp500_membership", "treasury_fiscal", "dark_pool", "indeed_hiringlab", "commodity_macro", "fred_macro_extended",
     "fred_credit", "fred_rates_gdp", "delisting_reference", "institutional", "sec_filings", "sec_edgar_expansion",
-    "openfda", "bls", "plastics", "fao"
+    "openfda", "bls", "plastics", "fao",
+    "metals", "imf_commodities", "coingecko", "usgs_helium_mcs", "simfin", "fed_soma",
+    "finnhub_fundamentals", "real_estate", "tiingo_corporate_actions"
 ) -join ","
 
 # The EIA pipelines are skipped daily for their metered key, but skipping them every day left
@@ -101,9 +103,9 @@ $skip = @(
 # AVEarningsPacing find it spent (one pacing day in seven). alpha_vantage_fundamentals is
 # NOT here: AVEarningsPacing already runs it daily. The BLS pair shares keyless BLS's
 # 25 queries/day with the nightly bls step; a free BLS_API_KEY (500/day) removes that limit.
-# eia, eia_expansion, eia_petng_prices and gas_prices run in the cloud since 2026-12-27, also
+# The EIA pipelines and gas_prices run in the cloud since 2026-12-27, also
 # on Sundays (cloud_jobs.SUNDAY_ONLY).
-$weeklyOnSunday = @("eia_hourly_grid", "alpha_vantage", "bls_expansion", "bls_oes_qcew")
+$weeklyOnSunday = @("alpha_vantage", "bls_expansion", "bls_oes_qcew")
 if ((Get-Date).DayOfWeek -eq [DayOfWeek]::Sunday) {
     $skip = (($skip -split ",") | Where-Object { $_ -notin $weeklyOnSunday }) -join ","
 }

@@ -275,16 +275,23 @@ flag file (`0xC000013A` killed, `0x800710E0` refused to start, etc.).
 
 Some pipelines run on GitHub's servers instead of this PC, so a night with the PC off doesn't
 leave a permanent hole in snapshot-only tables. The list lives in `cloud_jobs.py`
-(`CLOUD_PIPELINES`: tradingview, defillama, finnhub_events, ibkr_borrow_fee, since 2026-12-10).
+(`CLOUD_PIPELINES`: 4 since 2026-12-10, 65 since 2026-12-27; `SUNDAY_ONLY` ones run weekly).
+The goal is that the PC collects, processes and publishes nothing.
 
 - **Cloud side:** `.github/workflows/cloud-collect.yml`, daily 11:00 UTC, runs
-  `scripts/cloud_collect.py`. Each pipeline runs through `run_all.py --only <name>` with
+  `scripts/cloud_collect.py --shard K` in 4 parallel groups, each uploading its own files. Each pipeline runs through `run_all.py --only <name>` with
   curated, validation and HF sync off, then every raw Parquet file goes to the public HF
   dataset `ZanderL1337/fdp-cloud-landing` under `raw/` (same layout as `storage/raw/`), in one
   commit with a `runs/<stamp>.json` manifest. Logs are not uploaded (public dataset; a log
-  can echo a key). Secrets: `HF_TOKEN` (write), `FINNHUB_API_KEY`. A missing secret fails the
-  job instead of passing as SKIP. `TRIAL_PIPELINES` also run there with output discarded, to
-  see whether their sources block GitHub's servers.
+  can echo a key). Secrets: `HF_TOKEN` (write) and the API keys listed in the workflow. A missing
+  secret fails the job instead of passing as SKIP, and so does a pipeline that writes no file.
+- **Trying a pipeline in the cloud:** add it to `TRIAL_PIPELINES` and run the workflow with
+  `trials_only`; output is discarded and row counts are printed. Compare them with the PC's:
+  a job can pass with a fraction of the data (the Schwab jobs covered 30 stocks, 2026-12-27).
+- **Merging and publishing in the cloud (not live yet):** `scripts/cloud_publish.py` and
+  `cloud-publish.yml` rebuild each changed table from the private store `ZanderL1337/fdp-store`
+  plus the landing dataset, and refuse any table that would lose rows. No schedule until the PC
+  stops publishing: two publishers would overwrite each other.
 - **Manual test run:** Actions -> cloud-collect -> Run workflow, folder `test` (the default
   for manual runs). The PC never pulls `test/`.
 - **PC side:** `cloud_landing` (`cloud_landing_pipeline.py`) is first in stage 1. It copies

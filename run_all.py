@@ -480,7 +480,7 @@ PIPELINES: list[PipelineSpec] = [
         stage=1,
         tables=["usgs_mcs_helium"],
         backfill_args=["--backfill"],
-        timeout=300,
+        timeout=1200,  # ScienceBase is often slow: 274 s and a 300 s timeout on 2026-12-27
     ),
     PipelineSpec(
         name="usgs_ds140",
