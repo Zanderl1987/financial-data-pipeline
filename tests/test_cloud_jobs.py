@@ -135,6 +135,27 @@ def test_collect_reports_a_missing_secret_as_failure(collect, monkeypatch):
     assert collect.run_one("finnhub_events").startswith("FAIL (missing secret FINNHUB_API_KEY")
 
 
+def test_trial_groups_cover_every_trial_once_and_match_the_workflow():
+    n = cloud_jobs.TRIAL_SHARDS
+    got = [name for k in range(1, n + 1) for name in cloud_jobs.trial_shard(k)]
+    assert sorted(got) == sorted(cloud_jobs.TRIAL_PIPELINES) and len(got) == len(set(got))
+    shards = re.search(r"shard: \[([\d, ]+)\]", WORKFLOW).group(1)
+    assert [int(s) for s in shards.split(",")] == list(range(1, n + 1))
+    with pytest.raises(ValueError):
+        cloud_jobs.trial_shard(n + 1)
+
+
+def test_trials_only_never_uploads(collect, tmp_path, monkeypatch):
+    ran = []
+    monkeypatch.setattr(collect, "RAW", tmp_path)
+    monkeypatch.setattr(collect, "run_one", lambda name: ran.append(name) or "PASS")
+    monkeypatch.setattr(collect, "upload", lambda *a: pytest.fail("uploaded"))
+    monkeypatch.setattr(collect, "summary", lambda lines: None)
+    monkeypatch.setattr("sys.argv", ["cloud_collect.py", "--trials-only", "2"])
+    assert collect.main() == 0
+    assert ran == cloud_jobs.trial_shard(2)
+
+
 # -- universe price job (universe-prices.yml, scripts/cloud_universe_prices.py) ---------------
 
 UNIVERSE_WORKFLOW = (ROOT / ".github/workflows/universe-prices.yml").read_text(encoding="utf-8")

@@ -15,6 +15,7 @@ Usage:
     python scripts/cloud_collect.py                  # the scheduled run: uploads to raw/
     python scripts/cloud_collect.py --prefix test    # a test run the PC never pulls
     python scripts/cloud_collect.py --no-upload      # run only (local check)
+    python scripts/cloud_collect.py --trials-only 1  # trial group 1 of cloud_jobs.TRIAL_SHARDS
 Exit: 1 if a cloud pipeline failed or the upload failed, else 0.
 """
 
@@ -24,6 +25,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -84,11 +86,28 @@ def summary(lines: list[str]) -> None:
             f.write("\n".join(lines) + "\n")
 
 
+def run_trials(names: list[str]) -> list[str]:
+    """Run each trial and discard its output; return a Markdown table of what it produced."""
+    import pyarrow.parquet as pq
+
+    lines = ["", "### Trials (output discarded)", "",
+             "| Pipeline | Result | Seconds | Files (rows) |", "|---|---|---|---|"]
+    for name in names:
+        start = time.monotonic()
+        result = run_one(name)
+        # A pipeline can exit 0 with nothing fetched, so report rows, not just the exit code.
+        got = [f"{p.name} ({pq.ParquetFile(p).metadata.num_rows})" for p in raw_files()]
+        lines.append(f"| {name} | {result} | {time.monotonic() - start:.0f} | {', '.join(got) or 'NONE'} |")
+        clear_raw()
+    return lines
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     ap.add_argument("--prefix", default="raw", help="folder in the landing dataset (default raw)")
     ap.add_argument("--no-upload", action="store_true", help="run only; upload nothing")
     ap.add_argument("--skip-trials", action="store_true")
+    ap.add_argument("--trials-only", type=int, metavar="K", help="run only trial group K; upload nothing")
     args = ap.parse_args()
 
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")
@@ -96,6 +115,10 @@ def main() -> int:
         # On the PC this would upload (and then delete) the whole local store.
         print(f"Refusing to run: {RAW} already holds Parquet. cloud_collect runs only in a fresh checkout.")
         return 2
+
+    if args.trials_only:
+        summary(run_trials(cloud_jobs.trial_shard(args.trials_only)))
+        return 0  # a trial failure is information, not a broken job
 
     results = {name: run_one(name) for name in cloud_jobs.CLOUD_PIPELINES}
     files = raw_files()
@@ -118,11 +141,7 @@ def main() -> int:
 
     if not args.skip_trials and cloud_jobs.TRIAL_PIPELINES:
         clear_raw()
-        lines += ["", "### Trials (output discarded)", "", "| Pipeline | Result | Files |", "|---|---|---|"]
-        for name in cloud_jobs.TRIAL_PIPELINES:
-            result = run_one(name)
-            lines.append(f"| {name} | {result} | {len(raw_files())} |")
-            clear_raw()
+        lines += run_trials(cloud_jobs.TRIAL_PIPELINES)
 
     summary(lines)
     return 0 if upload_ok and all(r == "PASS" for r in results.values()) else 1

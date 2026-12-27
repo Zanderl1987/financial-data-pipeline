@@ -34,7 +34,26 @@ CLOUD_PIPELINES = ["tradingview", "defillama", "finnhub_events", "ibkr_borrow_fe
 
 # Run in the cloud only to see whether the source blocks GitHub's servers. Their output is
 # discarded; they keep running on the PC.
-TRIAL_PIPELINES = ["finviz", "short_interest", "retail_sentiment"]
+TRIAL_PIPELINES = [
+    "finviz", "short_interest", "retail_sentiment",
+    # Added 2026-12-27: stage 1, no key, no reads of the local store.
+    "futures", "treasury", "world_bank", "worldbank_pink_sheet", "imf_commodities", "metals",
+    "noaa_climate", "usda_beef", "stockanalysis", "coingecko", "forex", "oecd", "ecb",
+    "usgs_minerals", "usgs_helium_mcs", "gem_trackers", "epa_fuel", "fama_french", "shiller",
+    "cboe", "cboe_strategy", "policy_rates", "fdic", "fear_greed", "treasury_curve",
+    "usaspending", "wikipedia", "treasury_tic", "google_trends", "yfinance", "tsa",
+    "coingecko_expansion", "sp500_membership", "treasury_fiscal", "dark_pool", "indeed_hiringlab",
+]
+
+# The trial job runs in this many parallel groups (the workflow's matrix; a test checks it).
+TRIAL_SHARDS = 4
+
+
+def trial_shard(k: int, n: int = TRIAL_SHARDS) -> list[str]:
+    """Trial pipelines of group k (1-based) of n."""
+    if not 1 <= k <= n:
+        raise ValueError(f"shard {k} of {n}")
+    return TRIAL_PIPELINES[k - 1::n]
 
 
 # -- universe price catch-up (Schwab, ~27.7k symbols) -------------------------------------------
