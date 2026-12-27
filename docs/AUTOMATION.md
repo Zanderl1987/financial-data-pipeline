@@ -275,11 +275,11 @@ flag file (`0xC000013A` killed, `0x800710E0` refused to start, etc.).
 
 Some pipelines run on GitHub's servers instead of this PC, so a night with the PC off doesn't
 leave a permanent hole in snapshot-only tables. The list lives in `cloud_jobs.py`
-(`CLOUD_PIPELINES`: 4 since 2026-12-10, 65 since 2026-12-27; `SUNDAY_ONLY` ones run weekly).
+(`CLOUD_PIPELINES`: 4 since 2026-12-10, 80 since 2026-12-27; `SUNDAY_ONLY` ones run weekly).
 The goal is that the PC collects, processes and publishes nothing.
 
 - **Cloud side:** `.github/workflows/cloud-collect.yml`, daily 11:00 UTC, runs
-  `scripts/cloud_collect.py --shard K` in 4 parallel groups, each uploading its own files. Each pipeline runs through `run_all.py --only <name>` with
+  `scripts/cloud_collect.py --shard K` in 5 parallel groups, each uploading its own files. Group 5 is Schwab and uploads to the private `fdp-store`, not the landing dataset. Each pipeline runs through `run_all.py --only <name>` with
   curated, validation and HF sync off, then every raw Parquet file goes to the public HF
   dataset `ZanderL1337/fdp-cloud-landing` under `raw/` (same layout as `storage/raw/`), in one
   commit with a `runs/<stamp>.json` manifest. Logs are not uploaded (public dataset; a log
