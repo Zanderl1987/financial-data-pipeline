@@ -3,6 +3,7 @@
 import glob
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -77,13 +78,33 @@ def test_refuses_a_checkout_that_holds_data(pub, tmp_path, monkeypatch):
 def test_one_bad_table_fails_the_job_but_not_the_other_tables(pub, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(pub, "RAW", tmp_path / "raw")
     monkeypatch.setattr(pub, "CURATED", tmp_path / "curated")
-    monkeypatch.setattr(pub, "_api", lambda: None)
+    monkeypatch.setattr(pub, "_api", lambda: SimpleNamespace(list_repo_files=lambda *a, **k: []))
     monkeypatch.setattr(pub, "list_raw", lambda api: {})
     monkeypatch.setattr(pub, "table_globs", lambda: {"good": ["g/*.parquet"]})
-    monkeypatch.setattr(pub, "fetch", lambda files, listing: None)
+    monkeypatch.setattr(pub, "fetch", lambda files, listing, bundles: None)
     monkeypatch.setattr(pub, "published_rows", lambda t: 5)
     monkeypatch.setattr(pub, "rebuild", lambda t: 6)
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     assert pub.run(["typo", "good"], publish=False) == 1
     out = capsys.readouterr().out
     assert "| typo | FAIL" in out and "| good | ok | 5 | 6 |" in out
+
+
+def test_fetch_uses_the_bundle_and_downloads_only_new_or_rewritten_files(pub, tmp_path, monkeypatch):
+    src = tmp_path / "pc" / "a"
+    (src / "year=2026").mkdir(parents=True)
+    for name, data in (("same", b"1"), ("rewritten", b"old"), ("pruned", b"x"), ("other", b"y")):
+        (src / "year=2026" / f"{name}.parquet").write_bytes(data)
+    monkeypatch.setattr(pub, "WORK", tmp_path / "work")
+    monkeypatch.setattr(pub, "RAW", tmp_path / "raw")
+    (tmp_path / "work" / "bundles").mkdir(parents=True)
+    assert pub.make_bundle(src, tmp_path / "work" / "bundles" / "a.tar") == 4
+    got = []
+    monkeypatch.setattr(pub, "download", lambda repo, path, local_dir, tries=8: got.append(path))
+    listing = {f"a/year=2026/{n}.parquet": ("store", size)
+               for n, size in (("same", 1), ("rewritten", 9), ("new", 5), ("other", 1))}
+    want = [f for f in listing if "other" not in f]
+    pub.fetch(want, listing, {"a"})
+    assert sorted(got) == ["raw/a/year=2026/new.parquet", "raw/a/year=2026/rewritten.parquet"]
+    # Not "pruned" (gone from the store) nor "other" (another table's file).
+    assert [p.name for p in (tmp_path / "raw").rglob("*.parquet")] == ["same.parquet"]

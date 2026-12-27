@@ -7,6 +7,10 @@ raw files changed since it was last published: the store keeps a fingerprint per
 state/published/. Each table is downloaded, compacted by curated.py in its own process, checked
 and deleted before the next, so disk and memory follow the biggest table, not the whole store.
 
+Hugging Face limits requests, and the store is ~25,000 small files, so the store also holds each
+top folder of raw/ as one tar (bundles/<folder>.tar, made by `bundle` on the PC). A run unpacks
+the tar and downloads only the files that are newer than it or were rewritten since.
+
 A table that would lose rows against the published copy is never uploaded; the job fails and
 names it. Tables fed by Iceberg (storage/iceberg/) are not handled here yet.
 
@@ -14,6 +18,7 @@ Usage:
     python scripts/cloud_publish.py plan --groups 6             # which tables, split in groups
     python scripts/cloud_publish.py run --tables a,b            # rebuild and compare only
     python scripts/cloud_publish.py run --tables a,b --publish  # and upload
+    python scripts/cloud_publish.py bundle                      # on the PC: (re)make the tars
 Exit: 1 if any table failed or would have lost rows, else 0.
 """
 
@@ -35,8 +40,10 @@ import cloud_jobs  # noqa: E402
 
 RAW = REPO / "storage" / "raw"
 CURATED = REPO / "storage" / "curated"
+WORK = REPO / "storage" / "bundle_cache"
 PUBLIC_REPO = "ZanderL1337/financial-data-pipeline"
 STATE_DIR = "state/published"
+BUNDLE_DIR = "bundles"
 # curated.py reads these corrections besides the table's own files.
 EXTRA_RAW = {"prices": ["price_backadjust/**/*.parquet"]}
 
@@ -128,25 +135,87 @@ def published_rows(table: str) -> "int | None":
         return None
 
 
-def fetch(files: list[str], listing: Listing) -> None:
-    from concurrent.futures import ThreadPoolExecutor
-
+def download(repo: str, path: str, local_dir: Path, tries: int = 8) -> None:
     from huggingface_hub import hf_hub_download
 
-    def one(f):
-        # local_dir puts raw/<f> at storage/raw/<f>, with no second copy in a cache.
-        for attempt in range(1, 5):
-            try:
-                hf_hub_download(listing[f][0], f"raw/{f}", repo_type="dataset",
-                                local_dir=REPO / "storage", token=os.environ["HF_TOKEN"])
-                return
-            except Exception:  # noqa: BLE001 -- network hiccup or rate limit
-                if attempt == 4:
-                    raise
-                time.sleep(20 * attempt)
+    for attempt in range(1, tries + 1):
+        try:
+            # local_dir puts raw/<f> at storage/raw/<f>, with no second copy in a cache.
+            hf_hub_download(repo, path, repo_type="dataset", local_dir=local_dir,
+                            token=os.environ["HF_TOKEN"])
+            return
+        except Exception as exc:  # noqa: BLE001 -- network hiccup or rate limit
+            if attempt == tries:
+                raise
+            # The request limit counts over 5 minutes, so a short wait only spends more of it.
+            time.sleep(300 if "429" in str(exc) else 20 * attempt)
 
-    with ThreadPoolExecutor(8) as pool:
-        list(pool.map(one, files))
+
+def unpack(tar_path: Path, wanted: dict[str, int], raw_dir: Path) -> set[str]:
+    """Extract the wanted files (path under raw/ -> bytes) whose size is unchanged."""
+    import tarfile
+
+    done = set()
+    with tarfile.open(tar_path) as tar:
+        for m in tar:
+            if m.isfile() and wanted.get(m.name) == m.size:
+                dest = raw_dir / m.name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with tar.extractfile(m) as src, open(dest, "wb") as out:
+                    shutil.copyfileobj(src, out)
+                done.add(m.name)
+    return done
+
+
+def fetch(files: list[str], listing: Listing, bundles: set[str]) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    have: set[str] = set()
+    for folder in sorted({f.split("/")[0] for f in files} & bundles):
+        tar = WORK / BUNDLE_DIR / f"{folder}.tar"
+        if not tar.exists():  # kept for the group's other tables in this folder
+            download(cloud_jobs.STORE_REPO, f"{BUNDLE_DIR}/{folder}.tar", WORK)
+        have |= unpack(tar, {f: listing[f][1] for f in files if f.startswith(folder + "/")}, RAW)
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(lambda f: download(listing[f][0], f"raw/{f}", REPO / "storage"),
+                      [f for f in files if f not in have]))
+
+
+def make_bundle(folder: Path, out: Path) -> int:
+    """Tar a top folder of raw/ (Parquet only), in a fixed order; returns the file count."""
+    import tarfile
+
+    files = sorted(folder.rglob("*.parquet"))
+    with tarfile.open(out, "w") as tar:
+        for f in files:
+            tar.add(f, arcname=f.relative_to(folder.parent).as_posix(), recursive=False)
+    return len(files)
+
+
+def bundle(only: list[str]) -> int:
+    """Upload each top folder of the local raw store as one tar to the private store."""
+    import tempfile
+
+    from upload_huggingface import restricted_reason
+
+    api = _api()
+    if api.dataset_info(cloud_jobs.STORE_REPO).private is not True:
+        print("STOP: the store dataset is not private.")
+        return 1
+    bad = [f for f in RAW.rglob("*.parquet") if restricted_reason(f)]
+    if bad:
+        print(f"STOP: {len(bad)} licensed file(s) under {RAW}, e.g. {bad[0]}")
+        return 1
+    for folder in sorted(d for d in RAW.iterdir() if d.is_dir() and (not only or d.name in only)):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / f"{folder.name}.tar"
+            n = make_bundle(folder, out)
+            if n:
+                api.upload_file(path_or_fileobj=str(out), path_in_repo=f"{BUNDLE_DIR}/{folder.name}.tar",
+                                repo_id=cloud_jobs.STORE_REPO, repo_type="dataset",
+                                commit_message=f"Bundle {folder.name} ({n} files)")
+                print(f"{folder.name}: {n} files, {out.stat().st_size / 1e6:.0f} MB", flush=True)
+    return 0
 
 
 def rebuild(table: str) -> "int | None":
@@ -186,6 +255,8 @@ def run(tables: list[str], publish: bool) -> int:
 
     api = _api()
     listing, globs = list_raw(api), table_globs()
+    bundles = {Path(f).stem for f in api.list_repo_files(cloud_jobs.STORE_REPO, repo_type="dataset")
+               if f.startswith(BUNDLE_DIR + "/")}
     lines = ["| Table | Result | Published rows | Rebuilt rows | Seconds |", "|---|---|---|---|---|"]
     failed = False
     for table in tables:
@@ -195,7 +266,7 @@ def run(tables: list[str], publish: bool) -> int:
             if table not in globs:
                 raise ValueError("not a table stored under storage/raw/")
             files = files_for(globs[table], listing)
-            fetch(files, listing)
+            fetch(files, listing, bundles)
             old, new = published_rows(table), rebuild(table)
             out = CURATED / table / f"{table}.parquet"
             problem = problem_with(new, old) or restricted_reason(out)
@@ -230,7 +301,11 @@ def main() -> int:
     r = sub.add_parser("run")
     r.add_argument("--tables", required=True, help="comma-separated")
     r.add_argument("--publish", action="store_true", help="upload (default: rebuild and compare only)")
+    b = sub.add_parser("bundle")
+    b.add_argument("--only", default="", help="comma-separated top folders of raw/ (default: all)")
     args = ap.parse_args()
+    if args.cmd == "bundle":
+        return bundle([f for f in args.only.split(",") if f])
     if args.cmd == "plan":
         return plan(args.groups, args.all)
     return run([t for t in args.tables.split(",") if t], args.publish)

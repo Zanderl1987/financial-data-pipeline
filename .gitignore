@@ -78,3 +78,4 @@ storage/tv_scripts/
 
 # Massive listings backfill checkpoints (local, regenerable)
 storage/state/
+storage/bundle_cache/
