@@ -24,6 +24,8 @@ import math
 import re
 
 LANDING_REPO = "ZanderL1337/fdp-cloud-landing"
+# PRIVATE copy of the raw store, read by scripts/cloud_publish.py. Never storage/licensed/.
+STORE_REPO = "ZanderL1337/fdp-store"
 
 # First scheduled upload to raw/. Until then the PC's cloud_landing doesn't treat an empty
 # raw/ as a broken cloud job.

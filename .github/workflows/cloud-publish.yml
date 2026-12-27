@@ -1,0 +1,69 @@
+# Rebuilds the curated tables whose raw files changed and (only with publish=true) uploads them to
+# the public dataset. See scripts/cloud_publish.py. No schedule yet: while the PC still publishes,
+# two publishers would overwrite each other.
+name: cloud-publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      tables:
+        description: "Only these tables, comma-separated (empty = every changed table)"
+        default: ""
+      publish:
+        description: "Upload the results (off = rebuild and compare row counts only)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloud-publish
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.repository == 'Zanderl1987/financial-data-pipeline'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      groups: ${{ steps.plan.outputs.groups }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11", cache: pip, cache-dependency-path: requirements-cloud.txt}
+      - run: pip install -r requirements-cloud.txt
+      - id: plan
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          TABLES: ${{ inputs.tables }}
+        run: |
+          if [ -n "$TABLES" ]; then
+            echo "groups=$(jq -cn --arg t "$TABLES" '[$t]')" >> "$GITHUB_OUTPUT"
+          else
+            python scripts/cloud_publish.py plan --groups 6
+          fi
+
+  rebuild:
+    needs: plan
+    if: needs.plan.outputs.groups != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        tables: ${{ fromJSON(needs.plan.outputs.groups) }}
+    name: rebuild (${{ strategy.job-index }})
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11", cache: pip, cache-dependency-path: requirements-cloud.txt}
+      - run: pip install -r requirements-cloud.txt
+      - run: df -h / && free -g
+      - name: Rebuild
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          PYTHONIOENCODING: utf-8
+          FDP_DUCKDB_THREADS: "4"
+          TABLES: ${{ matrix.tables }}
+        run: python scripts/cloud_publish.py run --tables "$TABLES" ${{ inputs.publish && '--publish' || '' }}
