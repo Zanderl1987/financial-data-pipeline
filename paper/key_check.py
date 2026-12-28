@@ -40,7 +40,7 @@ def yn(ok: bool) -> str:
     return "yes" if ok else "NO"
 
 
-def check_account(spec, b) -> tuple[bool, dict, str | None]:
+def check_account(spec, b, today: date) -> tuple[bool, dict, str | None]:
     """(ok, results, account_number). results values are 'yes'/'NO' or short
     status words; the account number stays in memory for the distinct check."""
     a = b.account()
@@ -52,7 +52,6 @@ def check_account(spec, b) -> tuple[bool, dict, str | None]:
         "no_positions": yn(len(b.positions()) == 0),
         "no_open_orders": yn(len(b.open_orders()) == 0),
     }
-    today = datetime.now(NY).date()
     try:
         h = b.portfolio_history(today - timedelta(days=14))
     except Exception as e:
@@ -122,6 +121,7 @@ def log_check(repo: str, token: str, now_et: datetime, run_id: str, log=append_r
 
 
 def run(broker_factory=Broker, env=os.environ, log=append_run, now_et=None) -> int:
+    now_et = now_et or datetime.now(NY)
     all_ok, numbers = True, {}
     first = first_key = None
     for spec in ACCOUNTS:
@@ -136,7 +136,7 @@ def run(broker_factory=Broker, env=os.environ, log=append_run, now_et=None) -> i
             continue
         try:
             b = broker_factory(key, secret)
-            ok, res, number = check_account(spec, b)
+            ok, res, number = check_account(spec, b, now_et.date())
         except Exception as e:
             print(f"{spec.key}: NO (key rejected or API error: {type(e).__name__})")
             all_ok = False
@@ -150,7 +150,6 @@ def run(broker_factory=Broker, env=os.environ, log=append_run, now_et=None) -> i
     print("distinct accounts: " + ("yes" if not dupes else
           "NO (same account behind " + "; ".join("+".join(v) for v in dupes) + ")"))
     all_ok &= not dupes
-    now_et = now_et or datetime.now(NY)
     if first is not None:
         ok, res = order_check(first, now_et)
         print(f"order test ({first_key}): " + " ".join(f"{k}={v}" for k, v in res.items()))
