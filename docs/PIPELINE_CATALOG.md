@@ -15,6 +15,7 @@ endpoint — the table only grows if the pipeline runs regularly (see
 | Pipeline | Tables | What it fetches | Key |
 |---|---|---|---|
 | `price_history_pipeline.py` | `prices` | Core daily OHLCV price history (equities) | — |
+| `yfinance_universe_backfill.py` | `yfinance_universe_prices` | Split/dividend-adjusted daily OHLCV (`close` + `adj_close`) for the Russell 3000 plus every symbol already stored; the strategy catalog's equity panel. Nightly `--incremental` since 2026-12-18 (no refresh job before: most symbols stopped 2026-08-07). Appends new days only while the stored prices still match; a symbol re-based by a dividend or split gets its full history again | — |
 | `yfinance_pipeline.py` | `market_history` | Deep daily history for indices, front-month futures, FX pairs, rate/credit ETFs (`^GSPC` to 1927, `^DJI` to 1992, `CL=F`/`GC=F` to 2000, `TLT`/`HYG` to inception) | — |
 | `futures_pipeline.py` | `futures`, `cot` | Continuous front-month OHLCV for 44 futures contracts + CFTC Commitments of Traders weekly positioning | — |
 | `sector_etf_pipeline.py` | `sector_etfs` | Daily OHLCV for 11 SPDR sector ETFs + 4 broad index ETFs (Schwab) | Schwab OAuth |
@@ -41,9 +42,9 @@ chains are snapshot-only, hence accumulating `schwab_options` daily matters.
 
 | Pipeline | Tables | What it fetches | Key |
 |---|---|---|---|
-| `options_chain_pipeline.py` | `options_metrics`, `options_chain` | Options chain + derived metrics | — |
+| `options_chain_pipeline.py` | `options_metrics`, `options_chain` | DJIA options chain + derived metrics. **Unwired from `run_all.py` 2026-11-29**: duplicated by `schwab_options` full chains since 2026-10-01; tables kept as frozen history (2026-08-11..11-25) | — |
 | `yahoo_options_pipeline.py` | `options_history` | Full Yahoo chain (all expirations/strikes) then per-contract historical OHLCV in a resumable second phase | — |
-| `synthetic_options_pipeline.py` | `synthetic_options` | Theoretical option prices/greeks over a moneyness × DTE grid, closed-form-priced from spot/rate/vol inputs sourced elsewhere in the store — gives deep history where real captured chains are shallow | — |
+| `synthetic_options_pipeline.py` | `synthetic_options` | Theoretical option prices/greeks over a moneyness × DTE grid, closed-form-priced from spot/rate/vol inputs sourced elsewhere in the store. **Unwired from `run_all.py` 2026-11-29**: no consumer, and realized-vol prices carry no implied-vs-realized gap, so they cannot stand in for market prices. Runs by hand; table kept frozen (2026-06-16..11-24) | — |
 
 ## Fundamentals
 
@@ -52,28 +53,30 @@ chains are snapshot-only, hence accumulating `schwab_options` daily matters.
 | `fundamentals_pipeline.py` / `sec_edgar_pipeline.py` | `fundamentals_annual`, `fundamentals_quarterly`, `sec_edgar_submissions`, `sec_edgar_xbrl_fundamentals`, `sec_edgar_efts_search` | SEC EDGAR company filings metadata + XBRL fundamentals + full-text search for DOW 30 | — (EDGAR_USER_AGENT required) |
 | `simfin_pipeline.py` | `simfin_income`, `simfin_balance`, `simfin_cashflow` | Income/balance/cash-flow statements, 10+ yrs, 4,000+ US stocks (12-month delay on free tier) | `SIMFIN_API_KEY` |
 | `tiingo_fundamentals_pipeline.py` | (Tiingo daily metrics + statements) | marketCap/enterpriseVal/PE/PB/PEG daily + quarterly/annual statements, 5,500+ tickers, 20+ yrs | `TIINGO` key |
-| `alpha_vantage_fundamentals_pipeline.py` | `alpha_vantage_overview`, `alpha_vantage_income_statement`, `alpha_vantage_balance_sheet`, `alpha_vantage_cash_flow`, `alpha_vantage_earnings`, `alpha_vantage_earnings_calendar`, `alpha_vantage_dividends`, `alpha_vantage_insider_transactions`, `alpha_vantage_news_sentiment`, `alpha_vantage_top_gainers_losers` | Company overview, statements, earnings history for DOW 30 — rotates a subset of symbols daily to stay under 25 req/day free tier | `ALPHA_VANTAGE_API_KEY` |
+| `alpha_vantage_fundamentals_pipeline.py` | `alpha_vantage_income_statement`, `alpha_vantage_balance_sheet`, `alpha_vantage_cash_flow`, `alpha_vantage_earnings`, `alpha_vantage_earnings_calendar`, `alpha_vantage_dividends`, `alpha_vantage_insider_transactions`, `alpha_vantage_top_gainers_losers` (frozen: `alpha_vantage_overview`, `alpha_vantage_news_sentiment`, premium-only since 2026-10-07) | Statements, earnings history, dividends, insider trades for DOW 30 — rotates a subset of symbols daily to stay under 25 req/day free tier; a premium-only reply fails the run | `ALPHA_VANTAGE_API_KEY` |
+| `company_profile_pipeline.py` | `company_profile`, `yfinance_overview` | yfinance company info for the S&P 500: description/sector/HQ (one row per symbol), plus a daily overview snapshot (market cap, P/E, EPS, margins, beta, 52-week range, dividend yield, analyst target) that replaces `alpha_vantage_overview` | — |
 | `stockanalysis_pipeline.py` | `sa_income`, `sa_balance`, `sa_cashflow`, `sa_ratios`, `sa_movers`, `sa_ipos`, `sa_ipo_calendar`, `sa_ipo_stats`, `sa_corporate_actions`, `sa_stock_list`, `sa_etf_list` | Scraped statements, ratios, movers, IPO history/calendar/stats, corporate actions | — (scrape) |
 | `finviz_pipeline.py` | `finviz_movers`, `finviz_screener`, `finviz_financials`, `finviz_insider`, `finviz_sector_perf`, `finviz_industry_perf`, `finviz_country_perf`, `finviz_group_valuation` | 15 scraped datasets: movers, S&P 500 overview/financials, insider transactions, sector/industry/country performance | — (scrape) |
-| `dividend_pipeline.py` / `dividend_research.py` | `dividends` | Per-symbol cash dividend history (ex/pay/record/declaration dates, amount) via Finnhub | `FINNHUB_API_KEY` |
+| `dividend_pipeline.py` / `dividend_research.py` | ~~`dividends`~~ | **Unwired 2026-12-17, table removed** (Finnhub `/stock/dividend2` is paid-only; it never wrote a row). Dividends: `alpha_vantage_dividends`, read by `analytics.events.dividend_history`/`dividend_calendar` | `FINNHUB_API_KEY` |
 | `tiingo_corporate_actions_pipeline.py` | (dividends/splits, 80,000+ tickers) | Comprehensive dividend + split history, 60+ yrs | `TIINGO` key |
 
 ## Finnhub (company data, events, alt-data)
 
 | Pipeline | Tables | What it fetches | Key |
 |---|---|---|---|
-| `finnhub_pipeline.py` | `finnhub_profile`, `finnhub_quotes`, `finnhub_metrics`, `finnhub_recommendations`, `finnhub_price_targets`, `finnhub_upgrades`, `finnhub_news` | Company profile, real-time quotes, financial metrics, recommendation trends, price targets, upgrades/downgrades, company news | `FINNHUB_API_KEY` |
+| `finnhub_pipeline.py` | `finnhub_profile`, `finnhub_quotes`, `finnhub_metrics`, `finnhub_recommendations`, `finnhub_news` (price targets/upgrades removed 2026-12-17: paid-only) | Company profile, real-time quotes, financial metrics, recommendation trends, company news | `FINNHUB_API_KEY` |
 | `finnhub_events_pipeline.py` | `earnings_calendar`, `insider_transactions`, `ipo_calendar` | Market-wide earnings calendar (1 call/run — date-range query, not per-symbol), per-symbol insider Form 3/4/5 filings, IPO calendar | `FINNHUB_API_KEY` |
-| `finnhub_expansion_pipeline.py` | (ESG, congressional trading, supply chain, insider sentiment, social sentiment, +more) | ~12 additional Finnhub categories: ESG scores, congressional trading, supply chain, insider/social sentiment | `FINNHUB_API_KEY` |
-| `finnhub_fundamentals_pipeline.py` | (earnings history, EPS/revenue estimates, ownership, splits, peers, executives, filing sentiment, transcripts, news sentiment) | ~10 more Finnhub categories layered on the above three | `FINNHUB_API_KEY` |
-| `institutional_pipeline.py` | `institutional_holdings` | SEC 13F-HR quarterly filings for a curated list of major institutional investors (via EDGAR EFTS, not Finnhub) | EDGAR_USER_AGENT |
+| `finnhub_expansion_pipeline.py` | `finnhub_insider_sentiment`, `finnhub_sec_filings`, `finnhub_lobbying`, `finnhub_usa_spending`, `finnhub_uspto_patents`, `finnhub_visa_applications` | Insider sentiment, SEC filing metadata, lobbying, federal contracts, patents, visa applications (ESG, congressional trading, supply chain, social sentiment, earnings quality, economic calendar removed 2026-12-17: paid-only) | `FINNHUB_API_KEY` |
+| `finnhub_fundamentals_pipeline.py` | `finnhub_earnings_history`, `finnhub_peers` | Earnings surprise history and peer lists (EPS/revenue estimates, ownership, splits, executives, filing sentiment, transcripts, news sentiment removed 2026-12-17: paid-only) | `FINNHUB_API_KEY` |
+| `institutional_pipeline.py` | `institutional_holdings` | SEC 13F-HR quarterly filings for 20 major institutional filers (EDGAR submissions + archive, not Finnhub). One row per info-table line (`accession`, `line_no`); `value_usd` in dollars (filings before 2023-01-03 reported thousands and are scaled). Each CIK is checked against its SEC-registered name; exits 1 on a wrong filer or an unfetched/unparsed filing | EDGAR_USER_AGENT |
 
 ## Short interest & positioning
 
 | Pipeline | Tables | What it fetches | Key |
 |---|---|---|---|
 | `short_interest_pipeline.py` | `short_interest`, `finra_short_interest` | yfinance snapshot (default, daily-runnable: shares short, % float, days to cover) + FINRA biweekly Reg SHO short interest (`--source finra`, currently 403ing — see Known-broken) | — |
-| `congressional_trades_pipeline.py` | `congressional_trades` | US House/Senate stock trade disclosures via community-maintained S3 aggregators of official eFD/Clerk filings | — |
+| `congressional_trades_pipeline.py` | `congressional_trades` | US House/Senate STOCK Act periodic transaction reports, read from the official sources (House Clerk archive + Senate eFD); the community S3 aggregators it once used died 2026-08 | — |
+| `california_disclosures_pipeline.py` | `california_disclosures`, `_business`, `_property`, `_income_loans`, `_gifts`, `_travel_gifts` | **Unwired 2026-12-14, frozen history (filings through 2026-09).** California legislature Form 700 schedules from FPPC form700search. Since 2026-10-28 the site gates search behind a proof-of-work puzzle and robots.txt disallows all crawling: NO-GO | — |
 | `sec_ftd` (fails-to-deliver) | `sec_ftd` | SEC fails-to-deliver data (used by `analytics/short_interest.py ftd_pressure`) | — |
 
 ## News, sentiment & attention
@@ -134,6 +137,7 @@ chains are snapshot-only, hence accumulating `schwab_options` daily matters.
 | `eia_petng_prices_pipeline.py` | `eia_petroleum_spot_prices`, `eia_petroleum_futures`, `eia_refiner_margins`, `eia_petroleum_supply_demand`, `eia_natural_gas_consumption` | Spot/futures petroleum prices, refiner margins, supply/demand balance, natgas consumption, LNG | `EIA_API_KEY` |
 | `metals_pipeline.py` | `metals_spot` | Gold/silver/platinum/palladium daily spot proxy (yfinance front-month futures GC=F/SI=F/PL=F/PA=F) + FRED base metals history | `FRED_API_KEY` (base metals only) |
 | `omkar_commodity_pipeline.py` | `omkar_commodity` | CME/NYMEX commodity futures — 30 commodities incl. lumber (100 queries/month free) | `OMKAR_API_KEY` |
+| `agriculture_pipeline.py` | `agriculture` | Daily OHLCV for 13 agricultural futures (grains, soy products, softs, livestock) from yfinance, 2015+. Refuses to write a close outside each commodity's plausible range (catches a wrong-ticker swap) | — |
 | `fao_pipeline.py` | `fao_production`, `fao_prices` | Global crop production quantities/area + producer prices (major crops: wheat, maize, rice, soy, cotton, sugar) | — |
 | `usda_pipeline.py` | `usda_crops`, `usda_fertilizers` | US crop production statistics + fertilizer prices (QuickStats API) | `USDA_NASS_API_KEY` (**currently 401ing, needs fresh key**) |
 | `usgs_minerals_pipeline.py` | `usgs_minerals` | Monthly/annual import-export volumes and production for cobalt, manganese, lithium, graphite, nickel, rare earths, iron & steel, helium | — |

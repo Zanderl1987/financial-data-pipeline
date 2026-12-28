@@ -6,22 +6,25 @@ Finnhub Pipeline:
     2. Real-time Quotes (/quote)
     3. Basic Financial Metrics (/stock/metric?metric=all)
     4. Recommendation Trends (/stock/recommendation)
-    5. Price Targets (/stock/price-target)
-    6. Upgrades/Downgrades (/stock/upgrade-downgrade)
-    7. Company News (/company-news)
+    5. Company News (/company-news)
   - Abides by the 60 requests/minute free tier rate limit.
+  - Exits 1 if any feed collects nothing for every symbol.
+
+  Price targets (/stock/price-target) and upgrades/downgrades
+  (/stock/upgrade-downgrade) were removed 2026-12-17: both return HTTP 403 on the
+  free plan, so finnhub_price_targets/finnhub_upgrades never held a row while this
+  step showed PASS. Restore from git history with a paid key.
 
 Outputs:
   storage/raw/finnhub/profile/profile_{YYYYMMDD}.parquet
   storage/raw/finnhub/quotes/quotes_{YYYYMMDD}.parquet
   storage/raw/finnhub/metrics/metrics_{YYYYMMDD}.parquet
   storage/raw/finnhub/recommendations/recommendations_{YYYYMMDD}.parquet
-  storage/raw/finnhub/price_targets/price_targets_{YYYYMMDD}.parquet
-  storage/raw/finnhub/upgrades/upgrades_{YYYYMMDD}.parquet
   storage/raw/finnhub/news/news_{YYYYMMDD}.parquet
 """
 
 import os
+import sys
 import time
 import datetime
 import argparse
@@ -48,8 +51,6 @@ DIRS = {
     "quotes": os.path.join(OUTPUT_BASE, "quotes"),
     "metrics": os.path.join(OUTPUT_BASE, "metrics"),
     "recommendations": os.path.join(OUTPUT_BASE, "recommendations"),
-    "price_targets": os.path.join(OUTPUT_BASE, "price_targets"),
-    "upgrades": os.path.join(OUTPUT_BASE, "upgrades"),
     "news": os.path.join(OUTPUT_BASE, "news")
 }
 
@@ -150,24 +151,6 @@ def fetch_recommendations(symbol):
     df["fetched_at"] = datetime.datetime.utcnow().isoformat()
     return df
 
-def fetch_price_target(symbol):
-    data = get_with_backoff("stock/price-target", {"symbol": symbol})
-    if not data or "targetMedian" not in data:
-        return None
-        
-    df = pd.DataFrame([data])
-    df["fetched_at"] = datetime.datetime.utcnow().isoformat()
-    return df
-
-def fetch_upgrades(symbol):
-    data = get_with_backoff("stock/upgrade-downgrade", {"symbol": symbol})
-    if not data:
-        return None
-        
-    df = pd.DataFrame(data)
-    df["fetched_at"] = datetime.datetime.utcnow().isoformat()
-    return df
-
 def fetch_news(symbol, start_date, end_date):
     params = {
         "symbol": symbol,
@@ -209,8 +192,8 @@ def news_deep_backfill(symbols, days, today_str):
         print(f"  {got} articles")
 
     if not frames:
-        print("No news collected.")
-        return
+        print("FAILED: no news collected.")
+        return 1
 
     combined = pd.concat(frames, ignore_index=True)
     if "id" in combined.columns:
@@ -219,9 +202,10 @@ def news_deep_backfill(symbols, days, today_str):
     out_path = write_partitioned(
         combined, DIRS["news"], f"news_deepbackfill_{today_str}.parquet")
     print(f"\nSaved news -> {out_path} ({len(combined)} rows)")
+    return 0
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description="Finnhub Financial & Alternative Data Pipeline")
     parser.add_argument(
         "--backfill",
@@ -236,11 +220,11 @@ def main():
         help="News-only deep backfill: fetch N days of company news in 5-day "
              "chunks and exit (skips all other endpoints). Free tier serves ~365.",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if not FINNHUB_API_KEY:
         print("CRITICAL ERROR: FINNHUB_API_KEY env variable is not set. Exiting.")
-        return
+        return 1
 
     # Create storage directories
     for path in DIRS.values():
@@ -250,8 +234,7 @@ def main():
     today_str = datetime.datetime.utcnow().strftime("%Y%m%d")
 
     if args.news_days:
-        news_deep_backfill(symbols, args.news_days, today_str)
-        return
+        return news_deep_backfill(symbols, args.news_days, today_str)
 
     # Define news date range
     end_dt = datetime.datetime.utcnow()
@@ -290,17 +273,7 @@ def main():
         if rec_df is not None:
             collected["recommendations"].append(rec_df)
 
-        # 5. Price Targets
-        pt_df = fetch_price_target(symbol)
-        if pt_df is not None:
-            collected["price_targets"].append(pt_df)
-
-        # 6. Upgrades/Downgrades
-        up_df = fetch_upgrades(symbol)
-        if up_df is not None:
-            collected["upgrades"].append(up_df)
-
-        # 7. Company News
+        # 5. Company News
         news_df = fetch_news(symbol, start_date_str, end_date_str)
         if news_df is not None:
             collected["news"].append(news_df)
@@ -318,7 +291,15 @@ def main():
         else:
             print(f"  Warning: No data collected for {key}")
 
+    # Each of these feeds returns rows for every Dow stock, so an empty one means
+    # the endpoint refused us (403) or is down, not "nothing new".
+    empty = [key for key, dfs in collected.items() if not dfs]
+    if empty:
+        print(f"\nFAILED: no data for {', '.join(empty)} from any of "
+              f"{total_symbols} symbols.")
+        return 1
     print("\n--- PIPELINE RUN COMPLETE ---")
+    return 0
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

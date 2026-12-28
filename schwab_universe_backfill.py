@@ -70,13 +70,30 @@ def save_progress(progress, progress_file):
         json.dump(progress, f, indent=2)
 
 
+def shard_symbols(symbols, shard):
+    """The K-th of N interleaved slices of `symbols` ("K/N", K from 1). None keeps them all.
+
+    Interleaved rather than contiguous so each shard gets a similar mix of live and dead
+    symbols, and so similar run times. Used by the GitHub Actions job, whose 6-hour job limit
+    is shorter than one pass over the whole universe (~7 h on the PC).
+    """
+    if not shard:
+        return list(symbols)
+    k, n = (int(x) for x in shard.split("/"))
+    if not 1 <= k <= n:
+        raise ValueError(f"--shard must be K/N with 1 <= K <= N, got {shard}")
+    return list(symbols)[k - 1::n]
+
+
 def main(chunk_size=DEFAULT_CHUNK_SIZE, universe_file=UNIVERSE_FILE,
          progress_file=PROGRESS_FILE, incremental=False, days=None,
-         skip_empty_from=None):
+         skip_empty_from=None, shard=None, file_tag=None, max_symbols=None):
     os.makedirs(OUTPUT_DIR, exist_ok=True)
 
     universe = pd.read_csv(universe_file)
-    all_symbols = universe["symbol"].tolist()
+    all_symbols = shard_symbols(universe["symbol"].tolist(), shard)
+    if max_symbols:
+        all_symbols = all_symbols[:max_symbols]
     progress = load_progress(progress_file)
     already_handled = set(progress["done"]) | set(progress["empty"]) | set(progress["failed"])
 
@@ -144,7 +161,7 @@ def main(chunk_size=DEFAULT_CHUNK_SIZE, universe_file=UNIVERSE_FILE,
         if results:
             combined = pd.concat(results, ignore_index=True)
             progress["batch_num"] += 1
-            tag = "incr" if incremental else "universe"
+            tag = file_tag or ("incr" if incremental else "universe")
             filename = f"prices_{tag}_batch{progress['batch_num']:04d}_{today}.parquet"
             write_partitioned(combined, OUTPUT_DIR, filename)
             print(f"  batch {progress['batch_num']}: {len(combined)} rows, "
@@ -180,6 +197,15 @@ if __name__ == "__main__":
     parser.add_argument("--skip-empty-from", default=None,
                          help="Progress JSON whose 'empty' list is seeded as already-handled "
                               "(avoids re-fetching ~1.6k dead symbols on incremental runs).")
+    parser.add_argument("--shard", default=None,
+                         help="Fetch only the K-th of N interleaved slices of the universe, as K/N "
+                              "(the GitHub Actions job runs the universe in shards).")
+    parser.add_argument("--file-tag", default=None,
+                         help="Replaces 'incr'/'universe' in output file names. The cloud job puts "
+                              "its run id and shard here so its files never share a name with the "
+                              "PC's or another run's (cloud_landing never overwrites a file).")
+    parser.add_argument("--max-symbols", type=int, default=None,
+                         help="Stop after this many symbols (test runs only).")
     args = parser.parse_args()
     progress_file = args.progress_file
     if args.incremental:
@@ -187,4 +213,5 @@ if __name__ == "__main__":
         progress_file = f"schwab_universe_incremental_{today}.json"
     main(chunk_size=args.chunk_size, universe_file=args.universe_file,
          progress_file=progress_file, incremental=args.incremental,
-         days=args.days, skip_empty_from=args.skip_empty_from)
+         days=args.days, skip_empty_from=args.skip_empty_from,
+         shard=args.shard, file_tag=args.file_tag, max_symbols=args.max_symbols)

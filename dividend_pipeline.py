@@ -17,9 +17,15 @@ Output:
 Schema:
   symbol | ex_date | pay_date | record_date | declaration_date |
   amount | adj_amount | frequency | currency | fetched_at
+
+NOT IN THE NIGHTLY RUN (unwired 2026-12-17): /stock/dividend2 returns HTTP 403
+for every symbol on Finnhub's free plan, so it never wrote a row while run_all
+showed PASS. Dividends come from alpha_vantage_dividends instead. Exits 1 when
+nothing is fetched, so a hand run can't mistake that for success.
 """
 
 import os
+import sys
 import datetime
 import argparse
 import pandas as pd
@@ -70,18 +76,18 @@ def fetch_dividends(symbol: str, start_date: str, end_date: str) -> pd.DataFrame
     return df
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description="Finnhub dividend history pipeline")
     parser.add_argument(
         "--backfill",
         action="store_true",
         help="Fetch 10 years of history instead of the default 2-year window.",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if not FINNHUB_API_KEY:
         print("CRITICAL ERROR: FINNHUB_API_KEY env variable is not set. Exiting.")
-        return
+        return 1
 
     os.makedirs(OUTPUT_DIR, exist_ok=True)
 
@@ -102,8 +108,11 @@ def main():
             frames.append(df)
 
     if not frames:
-        print("  Warning: no dividend data returned.")
-        return
+        # 30 Dow stocks with no dividend in two years is not plausible: this is
+        # the 403 (or an outage), not an empty answer.
+        print(f"  FAILED: no dividend data for any of {len(symbols)} symbols "
+              "(Finnhub /stock/dividend2 needs a paid plan).")
+        return 1
 
     out_df = pd.concat(frames, ignore_index=True)
     out_path = write_partitioned(out_df, OUTPUT_DIR, f"dividends_{mode}_{today_str}.parquet")
@@ -111,7 +120,8 @@ def main():
           f"{out_df['symbol'].nunique()} symbols)")
 
     print("\n--- PIPELINE RUN COMPLETE ---")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

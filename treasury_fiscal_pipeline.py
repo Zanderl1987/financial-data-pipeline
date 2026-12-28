@@ -41,6 +41,9 @@ FISCAL_DATA_BASE = "https://api.fiscaldata.treasury.gov/services/api/fiscal_serv
 
 BASE_DIR = os.path.join("storage", "raw", "treasury")
 
+# The API's DTS history starts here (checked 2026-12-21); backfill used to stop at 2010.
+DTS_FIRST_DAY = "2005-10-03"
+
 REQUEST_INTERVAL = 0.25
 MAX_RETRIES = 3
 BACKOFF_SECONDS = 30
@@ -337,7 +340,7 @@ def fetch_mts_outlays_by_agency(backfill=False):
 def fetch_dts_operating_cash(backfill=False):
     print("Fetching Daily Treasury Statement: Operating Cash...")
     endpoint = "v1/accounting/dts/deposits_withdrawals_operating_cash"
-    start = "2010-01-01" if backfill else years_ago(3)
+    start = DTS_FIRST_DAY if backfill else years_ago(3)
     date_filter = f"record_date:gte:{start}"
     records = fetch_all_pages(
         endpoint,

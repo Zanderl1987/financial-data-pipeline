@@ -181,6 +181,8 @@ CATALOG: dict[str, str] = {
     "fao_prices":              _glob("fao/prices/**/*.parquet"),
     "plastics_production":     _glob("plastics/production/**/*.parquet"),
     "cfpb_complaints":         _glob("cfpb/complaints/**/*.parquet"),
+    # Frozen: CFPB stopped publishing narratives 2026-08-14 (see cfpb_complaints_pipeline.py).
+    "cfpb_complaint_narratives": _glob("cfpb/narratives/*.parquet"),
     # ── World Bank Pink Sheet commodity prices ────────────────────────────────
     "wb_commodities":          _glob("worldbank_pink/**/*.parquet"),
     # ── NOAA climate ─────────────────────────────────────────────────────────
@@ -340,18 +342,17 @@ CATALOG: dict[str, str] = {
     # ── JMIC maritime security (Red Sea/Gulf of Aden/Arabian Gulf advisories) ─
     "jmic_documents":          _glob("jmic/documents/**/*.parquet"),
     "jmic_incidents":          _glob("jmic/incidents/**/*.parquet"),
-    # ── Dividends ────────────────────────────────────────────────────────────
-    "dividends":               _glob("finnhub/dividends/**/*.parquet"),
+    # Finnhub `dividends` removed 2026-12-17 (never held a row: /stock/dividend2
+    # is paid-only). Dividends: alpha_vantage_dividends below.
     # ── Finnhub fundamentals + market data ───────────────────────────────────
     "finnhub_profile":         _glob("finnhub/profile/**/*.parquet"),
     "finnhub_quotes":          _glob("finnhub/quotes/**/*.parquet"),
     "finnhub_metrics":         _glob("finnhub/metrics/**/*.parquet"),
     "finnhub_recommendations": _glob("finnhub/recommendations/**/*.parquet"),
-    "finnhub_price_targets":   _glob("finnhub/price_targets/**/*.parquet"),
-    "finnhub_upgrades":        _glob("finnhub/upgrades/**/*.parquet"),
     "finnhub_news":            _glob("finnhub/news/**/*.parquet"),
     # ── Company profile / description (yfinance, broad S&P 500 universe) ────
     "company_profile":         _glob("company_profile/**/*.parquet"),
+    "yfinance_overview":       _glob("yfinance_overview/**/yfinance_overview_*.parquet"),
     # ── Yahoo Finance deep market history (indices, futures, FX, rates) ──────
     "market_history":          _glob("yfinance/**/market_history_*.parquet"),
     # ── Yahoo Finance Russell 3000 universe (split-adjusted equity OHLCV) ────
@@ -426,19 +427,14 @@ CATALOG: dict[str, str] = {
     "eia_natural_gas_prices":       _glob("eia/natural_gas_prices/**/*.parquet"),
     "eia_natural_gas_production":   _glob("eia/natural_gas_production/**/*.parquet"),
     "eia_lng_flows":                _glob("eia/lng_flows/**/*.parquet"),
-    "finnhub_esg":                    _glob("finnhub/esg/**/*.parquet"),
     # Unwired 2026-08-28: free-tier 403, superseded by congressional_trades
     # "finnhub_congressional_trading":  _glob("finnhub/congressional_trading/**/*.parquet"),
-    "finnhub_supply_chain":           _glob("finnhub/supply_chain/**/*.parquet"),
     "finnhub_insider_sentiment":      _glob("finnhub/insider_sentiment/**/*.parquet"),
-    "finnhub_social_sentiment":       _glob("finnhub/social_sentiment/**/*.parquet"),
     "finnhub_sec_filings":            _glob("finnhub/sec_filings/**/*.parquet"),
-    "finnhub_earnings_quality":       _glob("finnhub/earnings_quality/**/*.parquet"),
     "finnhub_lobbying":               _glob("finnhub/lobbying/**/*.parquet"),
     "finnhub_usa_spending":           _glob("finnhub/usa_spending/**/*.parquet"),
     "finnhub_uspto_patents":          _glob("finnhub/uspto_patents/**/*.parquet"),
     "finnhub_visa_applications":      _glob("finnhub/visa_applications/**/*.parquet"),
-    "finnhub_economic_calendar":      _glob("finnhub/economic_calendar/**/*.parquet"),
     "usaspending_award_counts":       _glob("usaspending/counts/**/*.parquet"),
     "usaspending_top_awards":         _glob("usaspending/top_awards/**/*.parquet"),
     "lda_lobbying_filings":           _glob("lda_lobbying/**/*.parquet"),
@@ -446,15 +442,7 @@ CATALOG: dict[str, str] = {
     "defillama_fees":                 _glob("defillama/fees/**/*.parquet"),
     "defillama_stablecoins":          _glob("defillama/stablecoins/**/*.parquet"),
     "finnhub_earnings_history":        _glob("finnhub/earnings_history/**/*.parquet"),
-    "finnhub_eps_estimates":           _glob("finnhub/eps_estimates/**/*.parquet"),
-    "finnhub_revenue_estimates":       _glob("finnhub/revenue_estimates/**/*.parquet"),
-    "finnhub_ownership":               _glob("finnhub/ownership/**/*.parquet"),
-    "finnhub_splits":                  _glob("finnhub/splits/**/*.parquet"),
     "finnhub_peers":                   _glob("finnhub/peers/**/*.parquet"),
-    "finnhub_executives":              _glob("finnhub/executives/**/*.parquet"),
-    "finnhub_filing_sentiment":        _glob("finnhub/filing_sentiment/**/*.parquet"),
-    "finnhub_transcripts":             _glob("finnhub/transcripts/**/*.parquet"),
-    "finnhub_company_news_sentiment":  _glob("finnhub/company_news_sentiment/**/*.parquet"),
     "tiingo_corporate_actions_dividends":  _glob("tiingo/corporate_actions_dividends/**/*.parquet"),
     "tiingo_corporate_actions_splits":     _glob("tiingo/corporate_actions_splits/**/*.parquet"),
     "tiingo_corporate_actions_yield":      _glob("tiingo/corporate_actions_yield/**/*.parquet"),

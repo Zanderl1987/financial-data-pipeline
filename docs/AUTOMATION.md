@@ -122,14 +122,28 @@ Set up 2026-07-06 (by Claude, with Zander's approval).
   `eia_petroleum_futures`, `eia_refiner_margins`. These will show as permanently stale in the
   pipeline-explorer scan **by design**; that is the cost of the quota decision, not a fault.
 - **Failure signal:** `DAILY_PIPELINES_FAIL.txt` at repo root, naming the failed pipelines and
-  the archived report. Auto-clears on the next clean run.
-- **Note — there are now three full HuggingFace syncs per day.** `run_all.py` syncs the whole
-  curated snapshot at the end of every run, and `SchwabUniverseIncrementalPrices` calls
-  `upload_huggingface.py` directly, so the snapshot uploads at ~02:15 (universe job), ~06:00
-  (this job) and ~09:00 (accumulators). Nothing is lost, but if bandwidth matters the ones to
-  drop are the 02:15 and 09:00 uploads — this job carries by far the most new data. Note also
-  that if the 22:00 universe job overruns past 03:00 the two overlap; `MultipleInstances` only
-  protects a task from *itself*, not from a different task touching the same curated tree.
+  the archived report. Auto-clears on the next clean run. (Until 2026-12-18 the list of failed
+  pipelines in it came out empty: its pattern `^\s+FAILED:` never matched run_all's
+  timestamp-prefixed summary lines.) The task's LastTaskResult is 0 even on a FAIL night,
+  because the script never calls `exit`; read the flag and summary log, not the task result.
+- **yahoo_options watch (2026-12-18):** after run_all, the script runs
+  `scripts\yahoo_options_watch.py --since <this run's start>`, which reads the run log
+  `storage\logs\yahoo_options_runs.jsonl` (one JSON line per yahoo_options run) and raises
+  **`YAHOO_OPTIONS_WATCH.txt`** at repo root when tonight's run is missing (killed at the
+  timeout or crashed), stopped at its `--time-budget`, used over 75% of the budget, had over
+  2% of chart requests fail, or planned 25%+ more contracts than the median of the last 7
+  full runs. The flag carries a 7-run table (awake minutes, % of budget, contracts, errors)
+  and clears after a clean run; changes are logged to
+  `storage\quality_reports\yahoo_options_watch_log.txt`. It is a warning, not a failure: it
+  does not change the run's status. Why: yahoo_options went from ~50 contracts on weeknights
+  to ~5,200 every night on 2026-12-10 (36-39 awake min against a 60-min timeout) and was
+  killed on 12-13 and 12-18, losing the symbol in progress. It now stops itself at an 80-min
+  budget and saves what it has; the run_all timeout is 90 min.
+- **HuggingFace syncs:** `run_all.py` syncs the whole curated snapshot at the end of every
+  run, so twice a day (this job and the accumulators). The third, from the PC's universe price
+  job, ended when that job moved to GitHub Actions on 2026-12-14 (see "universe-prices"):
+  this job now pulls the universe files in through `cloud_landing` and its `prices` pipeline
+  rebuilds and publishes curated `prices`.
 
 ## HuggingFace dataset sync (`run_all.py`)
 
@@ -206,7 +220,14 @@ failure, so it will not trigger `DAILY_ACCUMULATOR_FAIL.txt` on its own.
   snapshot.json/actual row-count mismatch). Any future Claude session should check for
   that file. Auto-clears on the next clean run.
 
-## SchwabUniverseIncrementalPrices (Windows Scheduled Task)
+## SchwabUniverseIncrementalPrices (Windows Scheduled Task) — DISABLED 2026-12-14
+
+**Replaced by the `universe-prices` GitHub workflow (below).** The task kept the PC busy for
+~7 hours every evening (7 PM to 2 AM by 2026-12-13), and was killed twice in three nights
+(`0x40010004`) when the PC was in use. It is disabled, not deleted, and
+`scripts\universe_prices.ps1` still works for a manual run on the PC. Don't re-enable it
+while the cloud job runs: both would fetch, which is harmless (curated dedups on
+`symbol, date`) but doubles the Schwab traffic. What follows describes the old task.
 
 - **What:** runs `scripts\universe_prices.ps1` daily at **8:00 PM**. Keeps the full-universe
   `prices` table current. The 27,759-symbol `schwab_universe_backfill.py` full-history pull is
@@ -249,6 +270,83 @@ happened 2026-09-28: after a wake from Modern Standby at 15:11:33, four catch-up
 left a trace. The task's own last result is the one record that survives, so this checks
 that from outside. A job stays listed until its next run succeeds. Codes are decoded in the
 flag file (`0xC000013A` killed, `0x800710E0` refused to start, etc.).
+
+## cloud-collect (GitHub Actions) + `cloud_landing`
+
+Some pipelines run on GitHub's servers instead of this PC, so a night with the PC off doesn't
+leave a permanent hole in snapshot-only tables. The list lives in `cloud_jobs.py`
+(`CLOUD_PIPELINES`: 4 since 2026-12-10, 80 since 2026-12-27; `SUNDAY_ONLY` ones run weekly).
+The goal is that the PC collects, processes and publishes nothing.
+
+- **Cloud side:** `.github/workflows/cloud-collect.yml`, daily 11:00 UTC, runs
+  `scripts/cloud_collect.py --shard K` in 5 parallel groups, each uploading its own files. Group 5 is Schwab and uploads to the private `fdp-store`, not the landing dataset. Each pipeline runs through `run_all.py --only <name>` with
+  curated, validation and HF sync off, then every raw Parquet file goes to the public HF
+  dataset `ZanderL1337/fdp-cloud-landing` under `raw/` (same layout as `storage/raw/`), in one
+  commit with a `runs/<stamp>.json` manifest. Logs are not uploaded (public dataset; a log
+  can echo a key). Secrets: `HF_TOKEN` (write) and the API keys listed in the workflow. A missing
+  secret fails the job instead of passing as SKIP, and so does a pipeline that writes no file.
+- **Trying a pipeline in the cloud:** add it to `TRIAL_PIPELINES` and run the workflow with
+  `trials_only`; output is discarded and row counts are printed. Compare them with the PC's:
+  a job can pass with a fraction of the data (the Schwab jobs covered 30 stocks, 2026-12-27).
+- **Merging and publishing in the cloud (not live yet):** `scripts/cloud_publish.py` and
+  `cloud-publish.yml` rebuild each changed table from the private store `ZanderL1337/fdp-store`
+  plus the landing dataset, and refuse any table that would lose rows. No schedule until the PC
+  stops publishing: two publishers would overwrite each other.
+- **Manual test run:** Actions -> cloud-collect -> Run workflow, folder `test` (the default
+  for manual runs). The PC never pulls `test/`.
+- **PC side:** `cloud_landing` (`cloud_landing_pipeline.py`) is first in stage 1. It copies
+  new files from `raw/` into `storage/raw/` (never overwriting), and run_all rebuilds curated
+  for the cloud pipelines' tables and syncs HF as usual. It runs in the 9:00 accumulators job
+  and in the nightly job. It FAILS if nothing was uploaded to `raw/` for 36 h, so a broken
+  cloud job shows up on this PC too.
+- **The PC must not also run them:** a second fetch on the same day doubles that day
+  (`tv_ratings` has no curated key). They're in the nightly `$skip` list and out of the
+  accumulators `--only` list; `tests/test_cloud_jobs.py` checks both.
+- **`scripts/cloud_collect.py` refuses to run if `storage/raw/` already holds Parquet**: on
+  this PC it would upload and then delete the whole store. Test it in a fresh worktree.
+
+## universe-prices (GitHub Actions, Schwab) — since 2026-12-14
+
+The daily-bar catch-up for the ~27.7k-symbol universe, moved off the PC (see the disabled
+SchwabUniverseIncrementalPrices above). The one Schwab job in the cloud.
+
+- **Cloud side:** `.github/workflows/universe-prices.yml`, Mon-Fri 22:30 UTC (5:30 PM ET,
+  after the close). `plan` computes the window: days since the newest *complete* run + 7,
+  at least 14, as the PC script did. Then three shards (`cloud_jobs.UNIVERSE_SHARDS`) run
+  one after another, each `scripts/cloud_universe_prices.py run`, which runs
+  `schwab_universe_backfill.py --incremental --shard K/3` on an interleaved third of the
+  universe (~2.3 h each; GitHub stops a job at 6 h, and one pass took ~7 h). Each shard
+  uploads its Parquet to `fdp-cloud-landing` under `raw/prices/...` and records
+  `runs/universe_prices/raw/<stamp>/shard<K>of3-<ok|fail>.json`. File names carry the run id
+  and shard (`prices_incr_gh<run>s<K>_batch...`), so they never collide with the PC's
+  files or another run's. `universe_known_empty.json` (committed) lists the 1,614 symbols
+  Schwab has no data for at all, so they're skipped.
+- **Schwab token:** repo secret `SCHWAB_TOKENS_DB` = base64 of the PC's `tokens.db`, plus
+  `SCHWAB_API_KEY` / `SCHWAB_APP_SECRET`. `scripts\schwab_reauth.py` pushes the new store to
+  the secret with `gh secret set` after every successful weekly login, and says so (or
+  warns). If that step fails, the cloud job fails at its preflight once the old token
+  expires; re-run the reauth after fixing `gh auth`.
+- **PC side:** nothing runs the fetch here any more. `cloud_landing` copies the files at the
+  start of the 2 AM nightly run (and the accumulators run), and the nightly `prices`
+  pipeline's curated rebuild and HF sync publish them. `cloud_landing` FAILS when no run has
+  completed for 4 days (the job skips weekends), so a lapsed token or a broken workflow
+  shows up in the nightly report.
+- **Triggers:** GitHub's schedule (often hours late), plus `workflow_dispatch` from the
+  dashboard's dispatchers (pipeline-dashboard `scripts/dispatch_workflows.ps1`,
+  `sql/dispatch_cron.sql`). The `gate` job skips a raw run when an earlier raw run that UTC
+  day finished all three shards; a failed run doesn't block a retry.
+- **Manual test run:** Actions -> universe-prices -> Run workflow, folder `test`, e.g. 20
+  symbols per shard. The PC never pulls `test/`.
+
+## ClaudeAuto-SchwabReauthReminder (Windows Scheduled Task)
+
+Daily 10:00 AM (catches up after sleep): `scripts\schwab_reauth_reminder.py` under `pythonw`
+reads the Schwab refresh token's issue time from `tokens.db` (no network). It stays silent
+until the token expires within 48 h or is already unusable, then shows a dialog; **Yes** opens
+a terminal running `scripts\schwab_reauth.py`. Daily rather than weekly because the 7-day
+clock restarts at each renewal, so a fixed weekday would drift from the real expiry; 48 h
+gives two chances before it lapses. Try it with `--dry-run` (prints the decision) or
+`--force` (shows the dialog now). Registered 2026-12-09.
 
 ## Battery gating — read this before diagnosing a task that "didn't run"
 

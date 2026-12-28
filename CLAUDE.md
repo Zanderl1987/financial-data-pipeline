@@ -1,8 +1,13 @@
 # CLAUDE.md — financial-data-pipeline
 
 Free/public-source financial data pipelines → partitioned Parquet → DuckDB query layer →
-analytics/factor signals → event backtesting. Owner: Zander (GitHub `Zanderl1987`, private,
+analytics/factor signals → event backtesting. Owner: Zander (GitHub `Zanderl1987`, public,
 default branch `master`).
+
+**A few pipelines run in GitHub Actions, not on this PC** (`cloud_jobs.py`, since 2026-12-10).
+Their files arrive through the `cloud_landing` pipeline from the HF dataset
+`ZanderL1337/fdp-cloud-landing`. Don't add them back to the PC's job lists, and never run
+`scripts/cloud_collect.py` in this checkout. See docs/AUTOMATION.md "cloud-collect".
 
 **148 PASS / 80 NO DATA CATALOG tables, 466 tests passing** as of 2026-07-26. Verify with the
 commands below rather than trusting this line if it looks stale.
@@ -66,6 +71,22 @@ C:\ProgramData\anaconda3\python.exe generate_eval_report.py --latest <name>   # 
 `run_all.py` auto-rebuilds curated after each run. **If you run a pipeline directly, run
 `curated.py` afterward** or analytics reads stale data.
 
+**Compaction is memory-capped and writes atomically (2026-12-15).** An uncapped DuckDB
+dedup of `prices` committed 52 GB on this 31 GB PC and froze it. `curated._duckdb_connect`
+caps memory (8GB), dedups `schwab_options` one day at a time (0.9 GB peak at 26M rows), caps spill (25GB) and writes `<table>.parquet.partial`
+then renames, so a kill or shutdown mid-write leaves the old snapshot. The process runs
+2-5 GB above the cap; measure peak memory before raising one. **Raw `cfpb/complaints` keeps
+one snapshot** (2026-12-16): it held ~106 full copies (57 GB) and their dedup failed nightly
+from 2026-09-08. After a complete download, `prune_old_snapshots()` saves complaints CFPB has
+dropped (`cfpb_complaints_removed_*.parquet`) and narratives (frozen table
+`cfpb_complaint_narratives`; CFPB stopped publishing them 2026-08-14), then deletes the older
+snapshots. Raw is local only (HF gets curated), so pruned history is gone: never delete
+`removed_*` or `cfpb/narratives/`. Mostly-duplicate tables use a two-pass dedup
+(`_TWO_PASS_TABLES`); low-duplicate tables run out of memory that way. The pandas path
+(tables not in `_LARGE_TABLES`) has no cap: a table re-downloaded whole every run grows
+daily and belongs in `_LARGE_TABLES` (policy_rates passed 16 GB through pandas at 48.6M raw
+rows). A failing table no longer ends `compact_all`; it prints ERROR and the rest continue.
+
 ## Logging (`logging_utils.py`, added 2026-07-26)
 
 `get_logger(name)` returns a logger writing to console AND a rotating file at
@@ -79,6 +100,14 @@ just "exit 1". Individual pipeline `*.py` files have NOT been retrofitted to use
 (still use `print()`/their own `logging.basicConfig()`) — this covers the orchestrator
 level first; adopt it in a pipeline directly if you want persisted logs from a manual
 (non-`run_all.py`) run. Tests: `tests/test_logging.py`.
+
+**run_all timeouts count awake time only.** `subprocess.run(timeout=)` is a timed wait, and on
+Windows 8+ those leave out sleep and Modern Standby: on 2026-12-18 yahoo_options showed 169 min
+(wall) but was killed after ~58 awake min, with 112 min in standby. The summary's durations
+are wall time. yahoo_options has an in-pipeline `--time-budget` on the same clock
+(`awake_seconds()`, QueryUnbiasedInterruptTime) that saves partial work before the timeout,
+and `scripts/yahoo_options_watch.py` raises `YAHOO_OPTIONS_WATCH.txt` when it gets close (see
+docs/AUTOMATION.md). A timeout kill loses whatever a pipeline had not yet written.
 
 **Scheduled-job failures:** check `SCHEDULED_TASK_FAIL.txt` at the repo root first. The
 hourly `ClaudeAuto-TaskWatchdog` writes it from each task's last result code, so it also
@@ -122,9 +151,15 @@ full diagnostic trail.
   `fund_holdings` hit 467 metadata files this way after only a handful of runs
   before being fixed. See `fund_holdings_pipeline.py`/`etf_holdings_pipeline.py`'s
   `write_to_iceberg()` and `iceberg_utils.expire_old_snapshots()` (called after
-  every write, retains 30 days of snapshot history — trims the logical snapshot
-  log, though pyiceberg 0.11.1's Python client has no on-disk orphan-file GC yet,
-  so it doesn't reclaim old data/manifest files already written).
+  every write, retains `iceberg_utils.RETAIN_DAYS` = 1 day of snapshot history — trims
+  the logical snapshot log, though pyiceberg 0.11.1's Python client has no on-disk
+  orphan-file GC yet, so it doesn't reclaim old data/manifest files already written).
+  **Keep retention short.** pyiceberg deep-copies the whole metadata, every snapshot
+  included, dozens of times per staged overwrite, so writes slow in step with the
+  snapshot count. fund_holdings gains ~400 snapshots a night; at 30-day retention it
+  reached 7,537 and one fund took 26 s to stage, so nport_series_holdings and
+  schwab_holdings timed out nightly from 2026-11-21 (fixed 2026-12-09: 1.4 s at 378).
+  Pass no `retain_days` from a pipeline (guard: `tests/test_iceberg_utils.py`).
 - **Retired data files ARE the history.** query.py/curated glob every parquet under
   `data/`, not the live snapshot. fund_holdings overwrites a fund's whole partition each
   run, so its live snapshot holds ~2% of the rows (567k of 23.4M, 2026-11-14); reading
@@ -295,6 +330,14 @@ IBES, so `probe()` before building a pipeline, per `data-source-vetting` §2.
   real work and must not be deleted to "force a clean read" -- `curated.py` KEYS gained
   an explicit `finviz_insider` entry (restored 2026-10-05; the key reproduces the
   historical 11,925-row snapshot exactly, so it is verified rather than guessed).
+- **Adjusted prices can't simply be appended.** A new dividend or split changes `adj_close`
+  for every earlier date (AAPL 2026-09-11: 332.27 when stored, 332.02 after the 11-12
+  dividend), so rows fetched before and after an ex-date disagree and the seam reads as a
+  return. `yfinance_universe_backfill.py --incremental` compares the window it fetches with
+  the stored rows and re-fetches the full history of any symbol that no longer matches
+  (`full_refetch_reason()`); curated keeps the newest fetch per (symbol, date). A re-fetch
+  that starts later than the stored history is not written: for delisted or reused tickers
+  Yahoo's "full history" is a stub (AES 1 row; BBBY from 2026-07-17, another company).
 - **Never name a DataFrame column `year` or `month`.** Hive partitioning exposes these as
   virtual columns and silently overwrites your data with the *fetch* date. Use `obs_year`
   or bake a `date` column. (Corrupted fhfa_hpi and fao_* before being caught.)
@@ -376,6 +419,14 @@ IBES, so `probe()` before building a pipeline, per `data-source-vetting` §2.
 
 ## Known-broken / dead ends (don't re-attempt without a new angle)
 
+- **California Form 700 (FPPC form700search) -- closed to automation 2026-10-28.** Search
+  now needs a browser-solved proof-of-work ticket (`/Home/SearchTicket`), export carries a
+  honeypot, and robots.txt is `Disallow: /` (it was open when vetted 2026-09-01). NO-GO:
+  do not solve the puzzle or fake a browser. `california_disclosures` unwired 2026-12-14;
+  its six tables are frozen history. It showed PASS for 48 days because a failed search
+  returned `[]` ("no filings"); it now returns None and exits 1. Same lesson as VanEck /
+  Global X below: **"nothing found" and "could not look" must be different results.**
+
 - **ETF holdings sources (vetted 2026-11-13).** `securitiesdb.com` is dead: every URL,
   homepage included, 301-redirects to itself via Cloudflare; `etf_holdings_pipeline.py`
   failed nightly from 2026-10-02 and is unwired (table kept as frozen history). Its 58
@@ -408,8 +459,26 @@ IBES, so `probe()` before building a pipeline, per `data-source-vetting` §2.
   - **SSGA SPLG was renamed SPYM** (late Oct 2025); the SPLG file still downloads,
     frozen at 2025-10-29. A holdings file that "works" can be a year old: check its
     as-of date, not the HTTP status.
-  - **N-PORT holdings are quarterly with a ~60-day lag.** Use `reporting_period_end`,
-    not `snapshot_date`, for anything point-in-time.
+  - **N-PORT holdings are quarterly with a ~60-day lag.** Use `reporting_period_end`
+    for anything point-in-time. Since 2026-12-19 `snapshot_date` equals it for every
+    `edgar_nport:*` row, and a fund whose filing is already the live one is not
+    rewritten (`iceberg_utils.prepare_nport_rows`). Before that, four pipelines wrote
+    the same quarter nightly under the fetch day: 12.6M of fund_holdings' 34.7M curated
+    rows were 221 fund-quarters stored 5,820 times. curated dates those old copies by
+    period (`_SNAPSHOT_DATE_FROM_PERIOD`), so the newest fetch of each quarter wins.
+  - **Mutual funds: EdgarTools `Fund(...).get_latest_report()` returns the newest NPORT-P
+    of the whole TRUST**, whichever fund filed it (a trust files one per fund). 44 of the
+    53 funds in `MUTUAL_FUND_UNIVERSE` stored a sibling's portfolio for part of their
+    history and 38 still did on 2026-12-18: FXAIX held the Series Total Market Index
+    Fund's, four Fidelity index funds a municipal bond fund's, four Schwab funds a 2010
+    target-date fund's. Fixed 2026-12-19: series ID from SEC's ticker list, EDGAR's
+    company browse by that series ID (lists only that fund's filings), and the parsed
+    report's `series_id` must match. Identical holdings across tickers are right only
+    for share classes of one series (VWELX/VWENX). The wrong files were moved, not
+    deleted, to `storage/quarantine/fund_holdings_wrong_fund_2026-12-19/` (manifest.csv
+    says which fund each held) by `scripts/fix_mf_wrong_fund_history.py`, which also
+    wrote each fund's own filing for those quarters. Earlier (to 2026-12-18) CWGIX never
+    resolved at all: EdgarTools reads a ticker starting with "C" as a class ID.
 - **A pipeline that exits 0 after fetching nothing reads as PASS.** VanEck (a header-row
   move plus `str.contains(compiled_re, case=False)`, which raises) and Global X wrote
   nothing for weeks while `run_all` showed them green. Exit non-zero when zero funds land.
@@ -422,16 +491,25 @@ IBES, so `probe()` before building a pipeline, per `data-source-vetting` §2.
 - Baker Hughes rig count (JS SPA), AAR rail traffic (member-gated), Stooq (JS proof-of-work),
   Motley Fool transcripts (ToS prohibits scraping) — all ruled out.
 - IEX_CLOUD_API_KEY is dead (service shut down 2025).
-- **Finnhub free tier tightened sometime before 2026-08-01** — many endpoints that used to
-  work now 403 with `"You don't have access to this resource."`, confirmed across 3
-  independent pipelines: `dividend_pipeline.py` (`/stock/dividend2`, ALL 30 symbols),
-  `finnhub_expansion_pipeline.py` (esg/congressional-trading/supply-chain/social-sentiment/
-  earnings-quality-score/lobbying/usa-spending/uspto-patents/visa-applications/
-  economic-calendar — 10 of 12 endpoints), `finnhub_fundamentals_pipeline.py`
-  (`/stock/transcripts/list`, likely also eps/revenue estimates, ownership, splits,
-  executives, filing-sentiment, company-news-sentiment — not individually reconfirmed).
-  Only `insider_sentiment`/`sec_filings` (from expansion) still work on the free key.
-  Not a code bug — needs a paid Finnhub plan to restore, or drop these CATALOG tables.
+- **Finnhub free tier tightened sometime before 2026-08-01** — many endpoints 403 with
+  `"You don't have access to this resource."`. Each pipeline kept calling them nightly,
+  printed "No data collected" and exited 0, so the steps showed PASS. **Removed
+  2026-12-17** (calls, catalog tables, validate/curated entries; none ever held a row):
+  `/stock/dividend2` (dividends now from `alpha_vantage_dividends`), `/stock/price-target`,
+  `/upgrade-downgrade`, `/esg`, `/congressional-trading`, `/supply-chain`,
+  `/social-sentiment`, `/earnings-quality-score`, `/economic-calendar`, `/eps-estimate`,
+  `/revenue-estimate`, `/ownership`, `/split`, `/executive`, `/filings-sentiment`,
+  `/transcripts/list`, `/news-sentiment` (~450 refused calls a night). Restore from git
+  history only with a paid key. **Still served free** (checked 2026-12-17): profile, quote,
+  metric, recommendation, company-news, earnings, peers, insider-sentiment, filings,
+  lobbying, usa-spending, uspto-patent, visa-application. Lobbying and visa data run
+  months behind (newest lobbying year 2025, newest MSFT visa filing 2026-06-23), so
+  their incremental window is 365 days (`INCREMENTAL_LOOKBACK`; 90 days caught nothing).
+  Their dedup keys were wrong until 2026-12-17 (visa kept 245 of 7,746 cases) and both
+  stored a bare `year`, now `obs_year` (the 22 raw files were rewritten). Visa answers
+  stop at 500 rows (the latest by beginDate, which is what from/to filter on), so
+  `_visa_rows()` halves a window that comes back at the cap (MSFT: 500 -> 2,222). The Finnhub
+  pipelines now exit 1 when a feed that always has rows for the Dow 30 comes back empty.
 - **Tiingo corporate-actions add-on is not on the free/Power plan** — `/tiingo/
   corporate-actions/<symbol>/distributions` and `/splits` 403 "symbol likely lacks
   corporate actions add-on entitlement" for every symbol (confirmed 2026-08-01). The

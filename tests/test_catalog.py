@@ -81,15 +81,13 @@ EXPECTED_TABLES = [
     "earnings_calendar",
     "insider_transactions",
     "ipo_calendar",
-    "dividends",
     # Finnhub fundamentals
     "finnhub_profile",
     "company_profile",
+    "yfinance_overview",
     "finnhub_quotes",
     "finnhub_metrics",
     "finnhub_recommendations",
-    "finnhub_price_targets",
-    "finnhub_upgrades",
     "finnhub_news",
     # Yahoo Finance deep market history
     "market_history",
@@ -118,6 +116,7 @@ EXPECTED_TABLES = [
     "plastics_production",
     # CFPB consumer complaints
     "cfpb_complaints",
+    "cfpb_complaint_narratives",
     # World Bank Pink Sheet
     "wb_commodities",
     # NOAA climate
@@ -337,19 +336,14 @@ EXPECTED_TABLES = [
     "eia_natural_gas_prices",
     "eia_natural_gas_production",
     "eia_lng_flows",
-    "finnhub_esg",
     # Unwired 2026-08-28: free-tier 403, superseded by congressional_trades
     # "finnhub_congressional_trading",
-    "finnhub_supply_chain",
     "finnhub_insider_sentiment",
-    "finnhub_social_sentiment",
     "finnhub_sec_filings",
-    "finnhub_earnings_quality",
     "finnhub_lobbying",
     "finnhub_usa_spending",
     "finnhub_uspto_patents",
     "finnhub_visa_applications",
-    "finnhub_economic_calendar",
     "usaspending_award_counts",
     "usaspending_top_awards",
     "lda_lobbying_filings",
@@ -357,15 +351,7 @@ EXPECTED_TABLES = [
     "defillama_fees",
     "defillama_stablecoins",
     "finnhub_earnings_history",
-    "finnhub_eps_estimates",
-    "finnhub_revenue_estimates",
-    "finnhub_ownership",
-    "finnhub_splits",
     "finnhub_peers",
-    "finnhub_executives",
-    "finnhub_filing_sentiment",
-    "finnhub_transcripts",
-    "finnhub_company_news_sentiment",
     "tiingo_corporate_actions_dividends",
     "tiingo_corporate_actions_splits",
     "tiingo_corporate_actions_yield",
@@ -593,15 +579,31 @@ class TestNoOrphanedTables:
     # Tables written by analytics/tooling rather than a source pipeline.
     # Anything added here needs a reason, not just a green suite.
     NOT_PIPELINE_PRODUCED = {
-        # written by event_backtest.py as a price cache, not fetched
-        "yfinance_universe_prices",
-        # yfinance ag-futures OHLCV fetched by the backtester's AgProvider
-        # (external repo, C:\Users\zande), synced into storage/raw/agriculture
-        "agriculture",
         # Frozen history: its only source (securitiesdb.com) died 2026-10-02 and
         # the pipeline was unwired 2026-11-13. Its funds now land in
         # fund_holdings via issuer pipelines; see run_all.py's note.
         "etf_holdings",
+        # Frozen history: Alpha Vantage made OVERVIEW and NEWS_SENTIMENT
+        # premium-only on 2026-10-07 and alpha_vantage_fundamentals stopped
+        # calling them 2026-12-14. Overview fields now land in yfinance_overview.
+        "alpha_vantage_overview",
+        "alpha_vantage_news_sentiment",
+        # Frozen history: FPPC closed form700search to automated access
+        # 2026-10-28 (proof-of-work search, robots.txt Disallow: /);
+        # california_disclosures unwired 2026-12-14.
+        "california_disclosures",
+        "california_disclosures_business",
+        "california_disclosures_property",
+        "california_disclosures_income_loans",
+        "california_disclosures_gifts",
+        "california_disclosures_travel_gifts",
+        # Frozen history: options_chain_pipeline.py was unwired 2026-11-29,
+        # duplicated by schwab_options full chains since 2026-10-01.
+        "options_metrics",
+        "options_chain",
+        # Frozen history: synthetic_options_pipeline.py was unwired
+        # 2026-11-29 (model output, no consumer); it still runs by hand.
+        "synthetic_options",
     }
 
     def test_every_catalog_table_has_a_producing_pipeline(self):
@@ -677,6 +679,22 @@ class TestScheduledJobSkipLists:
         assert not unknown, (
             f"{script} skips names that match no PipelineSpec (silent no-op): {unknown}"
         )
+
+    def test_weekly_names_are_daily_skips(self):
+        """daily_pipelines.ps1 un-skips $weeklyOnSunday on Sundays; a name there that is not
+        in $skip would be a no-op, and the pipeline it meant to run weekly would run daily
+        or never."""
+        import re
+
+        path = os.path.join(REPO_ROOT, "scripts/daily_pipelines.ps1")
+        with open(path, encoding="utf-8") as f:
+            body = f.read()
+        m = re.search(r"\$weeklyOnSunday\s*=\s*@\((.*?)\)", body, re.S)
+        assert m, "no $weeklyOnSunday block"
+        weekly = re.findall(r'"([^"]+)"', m.group(1))
+        assert weekly
+        missing = [w for w in weekly if w not in self._skip_names(path)]
+        assert not missing, f"$weeklyOnSunday names not in $skip: {missing}"
 
 
 class TestDocumentedScriptsAreTracked:

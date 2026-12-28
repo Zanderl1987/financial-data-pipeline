@@ -117,11 +117,36 @@ class TestFetchFilingIndex:
         filings = cdp.fetch_filing_index(session, "State Senate", 2024)
         assert len(filings) == 2
 
-    def test_malformed_response_returns_empty_after_retries(self):
+    def test_failed_search_returns_none_not_an_empty_list(self, monkeypatch):
+        # Since 2026-10-28 FPPC answers the search with an empty 403 (proof-of-work
+        # gate). Returning [] made that read as "no filings for 2026" and the
+        # nightly showed PASS for 48 days.
+        monkeypatch.setattr(cdp.time, "sleep", lambda s: None)
         session = _FakeSession([_FakeResponse("not json{{"),
                                  _FakeResponse("not json{{"),
                                  _FakeResponse("not json{{")])
+        assert cdp.fetch_filing_index(session, "State Senate", 2024) is None
+
+    def test_search_with_no_documents_returns_empty_list(self):
+        session = _FakeSession([_FakeResponse(json.dumps({"documents": []}))])
         assert cdp.fetch_filing_index(session, "State Senate", 2024) == []
+
+
+class TestFailedSearchExitCode:
+
+    def test_collect_year_reports_a_failed_search(self, monkeypatch):
+        monkeypatch.setattr(cdp, "fetch_filing_index", lambda *a: None)
+        assert cdp.collect_year(None, "senate", "State Senate", 2026,
+                                "incremental", "2026-12-14T03:00") is False
+
+    def test_main_exits_1_when_any_search_failed(self, monkeypatch):
+        calls = iter([True, False])
+        monkeypatch.setattr(cdp, "collect_year", lambda *a, **k: next(calls))
+        assert cdp.main(["--years", "2026"]) == 1
+
+    def test_main_exits_0_when_every_search_worked(self, monkeypatch):
+        monkeypatch.setattr(cdp, "collect_year", lambda *a, **k: True)
+        assert cdp.main(["--years", "2026"]) == 0
 
 
 # ── PDF fetch (session-cookie-bound download) ───────────────────────────────
@@ -596,6 +621,32 @@ class TestFinalize:
         df = cdp._finalize(self._rows(), "2026-08-31T00:00:00")
         assert df[df["index_id"] == "1"]["row_index"].tolist() == [0, 1]
         assert df[df["index_id"] == "2"]["row_index"].tolist() == [0]
+
+    def test_misread_dates_are_blanked_and_the_row_kept(self):
+        # Seen live 2026-12-13: digit runs read as 2061-06-25 and 1122-09-10.
+        rows = [
+            {"index_id": "1", "business_entity": "Future", "filed_date": "2024-03-01",
+             "acquired_date": "2061-06-25", "disposed_date": None},
+            {"index_id": "1", "business_entity": "Ancient", "filed_date": "2024-03-01",
+             "acquired_date": None, "disposed_date": "1122-09-10"},
+            {"index_id": "1", "business_entity": "Fine", "filed_date": "2024-03-01",
+             "acquired_date": "2024-02-10", "disposed_date": "2024-03-01"},
+        ]
+        df = cdp._finalize(rows, "2026-08-31T00:00:00").set_index("business_entity")
+        assert pd.isna(df.loc["Future", "acquired_date"]) and pd.isna(df.loc["Future", "date"])
+        assert pd.isna(df.loc["Ancient", "disposed_date"])
+        assert df.loc["Fine", "acquired_date"] == "2024-02-10"
+        assert df.loc["Fine", "disposed_date"] == "2024-03-01"  # filed the same day: kept
+        assert len(df) == 3
+
+    def test_without_a_filed_date_only_the_1900_floor_applies(self):
+        rows = [
+            {"index_id": "1", "business_entity": "Old", "acquired_date": "1122-09-10", "disposed_date": None},
+            {"index_id": "1", "business_entity": "Late", "acquired_date": "2061-06-25", "disposed_date": None},
+        ]
+        df = cdp._finalize(rows, "2026-08-31T00:00:00").set_index("business_entity")
+        assert pd.isna(df.loc["Old", "acquired_date"])
+        assert df.loc["Late", "acquired_date"] == "2061-06-25"
 
     def test_date_falls_back_to_disposed_when_acquired_missing(self):
         df = cdp._finalize(self._rows(), "2026-08-31T00:00:00")

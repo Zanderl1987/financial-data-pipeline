@@ -229,7 +229,7 @@ def main(backfill=False):
 
 
 def _run_pipeline(backfill):
-    from price_history_pipeline import get_dji_symbols
+    from dji_symbols import get_dji_symbols  # not price_history_pipeline: that needs Schwab keys
 
     symbols = get_dji_symbols()
     lookback = LOOKBACK["backfill" if backfill else "incremental"]

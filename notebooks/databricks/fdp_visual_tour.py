@@ -187,6 +187,57 @@ def tiles(items):
     html(f"<div style='display:flex;flex-wrap:wrap;gap:12px;font-family:system-ui,sans-serif'>{cells}</div>")
 
 
+# ---- Tufte sparkline tables: word-sized lines inside a table, numbers beside them ----
+GLANCE_CSS = (
+    "<style>.gl{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:13px;color:" + INK + ";"
+    "border-collapse:collapse;font-variant-numeric:tabular-nums;margin:4px 0 12px}"
+    ".gl th{font-weight:600;color:" + INK2 + ";text-align:right;padding:4px 0 4px 18px;"
+    "border-bottom:1px solid " + AXIS + "}"
+    ".gl td{text-align:right;padding:3px 0 3px 18px;vertical-align:middle}"
+    ".gl th:first-child,.gl td:first-child{text-align:left;padding-left:0}"
+    ".gl td.sp{padding-left:14px}.gl .mut{color:" + MUTED + "}"
+    ".gl tr.grp td{padding-top:10px;font-weight:600;color:" + INK2 + ";text-align:left}"
+    ".glcap{font-family:system-ui,sans-serif;font-size:12px;color:" + INK2 + ";margin:0 0 4px}</style>")
+
+
+def spark_svg(values, w=130, h=22, color=MUTED, accent=None):
+    """A sparkline: the series as a thin line, the middle half of its values as a faint band (the
+    'normal range'), and the latest value as a dot. No axes: the table cells beside it carry the numbers."""
+    v = np.asarray(values, dtype=float)
+    v = v[np.isfinite(v)]
+    if len(v) < 2:
+        return ""
+    lo, hi = float(v.min()), float(v.max())
+    span = (hi - lo) or 1.0
+
+    def y(val):
+        return h - 2.5 - (val - lo) / span * (h - 5)
+
+    xs = np.linspace(1.5, w - 3.5, len(v))
+    q1, q3 = np.percentile(v, [25, 75])
+    pts = " ".join(f"{a:.1f},{y(b):.1f}" for a, b in zip(xs, v))
+    return (f'<svg width="{w}" height="{h}" viewBox="0 0 {w} {h}" style="vertical-align:middle">'
+            f'<rect x="0" y="{y(q3):.1f}" width="{w}" height="{max(y(q1) - y(q3), 0.5):.1f}" '
+            f'fill="{GRID}" opacity="0.7"/>'
+            f'<polyline points="{pts}" fill="none" stroke="{color}" stroke-width="1.2" stroke-linejoin="round"/>'
+            f'<circle cx="{xs[-1]:.1f}" cy="{y(v[-1]):.1f}" r="2.3" fill="{accent or PALETTE[0]}"/></svg>')
+
+
+def glance(headers, rows, caption=None):
+    """Render a sparkline table. rows: lists of cell HTML; a row given as a plain string is a group label."""
+    body = "".join(f'<tr class="grp"><td colspan="{len(headers)}">{r}</td></tr>' if isinstance(r, str)
+                   else "<tr>" + "".join(f'<td class="sp">{c}</td>' if str(c).startswith("<svg") else f"<td>{c}</td>"
+                                         for c in r) + "</tr>" for r in rows)
+    cap = f'<div class="glcap">{caption}</div>' if caption else ""
+    html(GLANCE_CSS + cap + '<table class="gl"><tr>' + "".join(f"<th>{x}</th>" for x in headers) + "</tr>"
+         + body + "</table>")
+
+
+def pct_cell(x, digits=0):
+    """A signed percent change in text ink: the sign carries direction, so color is not needed."""
+    return "&ndash;" if x is None or not np.isfinite(x) else f"{x:+.{digits}%}"
+
+
 print(f"widgets: {W}  |  Spark Delta writes: {WRITE_DELTA}  |  lookback start: {START}")
 
 # COMMAND ----------
@@ -585,13 +636,18 @@ mat_years = {"y_1mo": 1 / 12, "y_3mo": 0.25, "y_6mo": 0.5, "y_1yr": 1, "y_2yr": 
              "y_7yr": 7, "y_10yr": 10, "y_20yr": 20, "y_30yr": 30}
 ycw = yield_curve.assign(date=pd.to_datetime(yield_curve["date"])).set_index("date")[list(mat_years)]
 weekly = ycw.resample("W-FRI").last().dropna(how="all")
-fig = go.Figure(go.Surface(z=weekly.values, x=list(mat_years.values()), y=weekly.index, colorscale=SEQ_SCALE,
-                           colorbar=dict(title="yield %"), showscale=True,
-                           hovertemplate="%{y|%Y-%m-%d}<br>%{x} yr: %{z:.2f}%<extra></extra>"))
-fig.update_layout(title="The US Treasury yield curve since 1990, weekly",
-                  scene=dict(xaxis_title="maturity (years)", yaxis_title="", zaxis_title="yield %",
-                             camera=dict(eye=dict(x=1.8, y=-1.3, z=0.8)), aspectratio=dict(x=1, y=2.2, z=0.7)))
-show(fig, height=700, subtitle="Drag to rotate. The 2022-23 hiking cycle shows as the short end climbing above the long end.")
+# A flat heatmap rather than a 3-D surface: every week and maturity is readable at once, nothing hides
+# behind a ridge, and no camera angle changes what the reader sees.
+mat_lab = {"y_1mo": "1m", "y_3mo": "3m", "y_6mo": "6m", "y_1yr": "1y", "y_2yr": "2y", "y_3yr": "3y", "y_5yr": "5y",
+           "y_7yr": "7y", "y_10yr": "10y", "y_20yr": "20y", "y_30yr": "30y"}
+fig = go.Figure(go.Heatmap(z=weekly.T.values, x=weekly.index, y=[mat_lab[c] for c in weekly.columns],
+                           colorscale=SEQ_SCALE, colorbar=dict(title="yield %", thickness=12),
+                           hovertemplate="%{x|%Y-%m-%d}, %{y}: %{z:.2f}%<extra></extra>"))
+fig.update_yaxes(title="maturity", autorange="reversed")
+fig.update_layout(title="The US Treasury yield curve since 1990, weekly: one row per maturity")
+show(fig, height=440, subtitle="Short maturities on top; darker = higher yield; blank = maturity not issued. Three "
+                               "decades of falling rates, the near-zero short end of 2009-15 and 2020-21, then the "
+                               "2022 jump. The spread chart below shows the inversions.")
 
 # COMMAND ----------
 
@@ -691,6 +747,26 @@ show(fig, height=420, subtitle=f"Latest {cape['cape'].iloc[-1]:.1f} ({cape['date
 
 # COMMAND ----------
 
+# The macro picture as one sparkline table (Tufte's word-sized graphics): each series' last ten years as a
+# line, its middle half of values shaded, and the numbers beside it. More series fit in less space than
+# the panels above, and every row reads left to right the same way.
+extra = [("10-year Treasury yield, %", ycw["y_10yr"]), ("2-year Treasury yield, %", ycw["y_2yr"]),
+         ("10y minus 2y spread, pp", spr["s10_2"]), ("Shiller CAPE", cape.set_index("date")["cape"])]
+rows_ = []
+for name, s in panels + extra:
+    s = s.dropna()
+    s = s[s.index >= cut]
+    if len(s) < 2:
+        continue
+    yr_ago = s.asof(s.index[-1] - pd.DateOffset(years=1))
+    rows_.append([name, spark_svg(s.values), f"{s.iloc[-1]:,.2f}", f"{yr_ago:,.2f}",
+                  f"{s.min():,.1f}&ndash;{s.max():,.1f}", f"{s.index[-1]:%Y-%m-%d}"])
+glance(["Series", f"Since {cut:%Y}", "Latest", "A year earlier", "Range", "As of"], rows_,
+       caption="FRED, Treasury and Shiller series. The shaded band is the middle half of each series' values.")
+
+
+# COMMAND ----------
+
 # MAGIC %md
 # MAGIC ## 5. Options
 # MAGIC Schwab option-chain snapshots, one per trading day. Change the **Options symbol** widget to
@@ -734,13 +810,17 @@ surf = otm[otm["dte"].between(5, 400)].copy()
 surf["mbin"] = (surf["moneyness"] / 0.025).round() * 0.025
 grid = surf.pivot_table(index="dte", columns="mbin", values="iv", aggfunc="median").sort_index()
 grid = grid.loc[:, (grid.columns >= 0.8) & (grid.columns <= 1.2)].interpolate(axis=1, limit=2)
-fig = go.Figure(go.Surface(z=grid.values, x=grid.columns, y=grid.index, colorscale=SEQ_SCALE,
-                           colorbar=dict(title="IV %"),
-                           hovertemplate="K/S %{x:.3f}<br>%{y} days<br>IV %{z:.1f}%<extra></extra>"))
-fig.update_layout(title=f"{OPT_SYM} implied-volatility surface",
-                  scene=dict(xaxis_title="strike / spot", yaxis_title="days to expiry", zaxis_title="IV %",
-                             camera=dict(eye=dict(x=-1.6, y=-1.6, z=0.9))))
-show(fig, height=640)
+# The surface drawn flat: rows are expiries, columns are strikes, color is implied volatility.
+fig = go.Figure(go.Heatmap(z=grid.values, x=grid.columns, y=[f"{d} d" for d in grid.index], colorscale=SEQ_SCALE,
+                           colorbar=dict(title="IV %", thickness=12), xgap=1, ygap=1,
+                           hovertemplate="K/S %{x:.3f}, %{y}: IV %{z:.1f}%<extra></extra>"))
+fig.add_vline(x=1, line=dict(color=INK2, dash="dot", width=1))
+fig.update_xaxes(title="strike / spot", tickformat=".2f")
+fig.update_yaxes(title="days to expiry", type="category")
+fig.update_layout(title=f"{OPT_SYM} implied-volatility surface, drawn flat")
+show(fig, height=max(380, 22 * len(grid) + 160),
+     subtitle="Darker = higher implied volatility. Left of the dotted line (strikes below spot) is the put skew; "
+              "reading down the rows shows the term structure.")
 
 # COMMAND ----------
 

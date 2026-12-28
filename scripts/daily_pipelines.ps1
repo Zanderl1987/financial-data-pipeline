@@ -65,7 +65,9 @@ $skip = @(
     # one-time backfill at 5 req/min, run detached (strike-intro study)
     "massive_option_listings",
     # known-dead sources
-    "nasdaq_data_link", "usda", "congressional_trades",
+    "nasdaq_data_link", "usda",
+    # (congressional_trades was here until 2026-12-11, three months after its 2026-08-28
+    # rewrite to the official House Clerk + Senate eFD sources made it work again.)
     #   patents: search.patentsview.org is NXDOMAIN (moved to USPTO ODP, needs a
     #   key); it exited 0 with no data every night, 12 min of DNS retries.
     "patents",
@@ -75,16 +77,52 @@ $skip = @(
     # day: lda re-paged the whole year into a 30-min timeout; IBKR's ftp3 host
     # had stopped answering, and ftp2 works.)
     "schwab_portfolio",
-    # already in ClaudeAuto-DailyAccumulators
-    "tradingview", "short_interest", "finnhub_events"
+    "short_interest",
+    # run in GitHub Actions since 2026-12-10 (cloud_jobs.CLOUD_PIPELINES); cloud_landing
+    # (not skipped) copies their files in. tests/test_cloud_jobs.py keeps this in step.
+    "tradingview", "finnhub_events", "defillama", "ibkr_borrow_fee",
+    # moved 2026-12-27 (with short_interest and the EIA/gas ones above)
+    "finviz", "retail_sentiment", "futures", "treasury", "world_bank", "worldbank_pink_sheet",
+    "noaa_climate", "usda_beef", "stockanalysis", "forex", "oecd", "ecb",
+    "usgs_minerals", "gem_trackers", "epa_fuel", "fama_french", "shiller", "cboe",
+    "cboe_strategy", "policy_rates", "fdic", "fear_greed", "treasury_curve", "usaspending",
+    "wikipedia", "treasury_tic", "google_trends", "yfinance", "tsa", "coingecko_expansion",
+    "sp500_membership", "treasury_fiscal", "dark_pool", "indeed_hiringlab", "commodity_macro", "fred_macro_extended",
+    "fred_credit", "fred_rates_gdp", "delisting_reference", "institutional", "sec_filings", "sec_edgar_expansion",
+    "openfda", "bls", "plastics", "fao",
+    "metals", "imf_commodities", "coingecko", "usgs_helium_mcs", "simfin", "fed_soma",
+    "finnhub_fundamentals", "real_estate", "tiingo_corporate_actions",
+    "bea", "finnhub", "finnhub_expansion", "tiingo", "tiingo_fundamentals", "insider_sentiment",
+    "open_meteo", "yahoo_options", "piracy", "company_profile",
+    "schwab_movers", "schwab_quotes", "sector_etfs", "schwab_intraday", "schwab_options"
 ) -join ","
+
+# The EIA pipelines are skipped daily for their metered key, but skipping them every day left
+# the EIA tables 6+ weeks stale (found 2026-12-11). Their data is weekly or monthly, so the
+# Sunday run includes them. tests/test_catalog.py checks every name here is also in $skip.
+# alpha_vantage and the two BLS expansions joined 2026-12-13 for the same reason (6+ weeks
+# stale, no other schedule). Cost: alpha_vantage spends up to 25 AV calls at 3 AM, and AV's
+# quota is per IP over a rolling 24 h, so Sunday's 10:30 TranscriptPull and 10:45
+# AVEarningsPacing find it spent (one pacing day in seven). alpha_vantage_fundamentals is
+# NOT here: AVEarningsPacing already runs it daily. The BLS pair shares keyless BLS's
+# 25 queries/day with the nightly bls step; a free BLS_API_KEY (500/day) removes that limit.
+# The EIA pipelines and gas_prices run in the cloud since 2026-12-27, also
+# on Sundays (cloud_jobs.SUNDAY_ONLY).
+$weeklyOnSunday = @("alpha_vantage", "bls_expansion", "bls_oes_qcew")
+if ((Get-Date).DayOfWeek -eq [DayOfWeek]::Sunday) {
+    $skip = (($skip -split ",") | Where-Object { $_ -notin $weeklyOnSunday }) -join ","
+}
 
 New-Item -ItemType Directory -Force -Path $reportDir | Out-Null
 Set-Location $repo
 # cmd /c does the redirection: PS 5.1 would wrap python's stderr lines in
 # NativeCommandError records and pollute the report
+$started = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 cmd /c "`"$py`" run_all.py --skip $skip > `"$report`" 2>&1"
 $exit = $LASTEXITCODE
+
+# scripts\yahoo_options_watch.py is no longer called here: yahoo_options runs in the cloud since
+# 2026-12-27, so the watch would report every night as missing.
 
 $summary = (Select-String -Path $report -Pattern "PASS.*FAIL.*SKIP" | Select-Object -Last 1).Line
 if (-not $summary) { $summary = "no summary line - run_all.py crashed? (exit=$exit)" }
@@ -94,7 +132,9 @@ if ($exit -eq 0) {
     $status = "OK"
 } else {
     $status = "FAIL"
-    $failed = (Select-String -Path $report -Pattern "^\s+FAILED:" | ForEach-Object { $_.Line.Trim() }) -join "`n"
+    # run_all's summary lines carry a log prefix ("... [WARNING]   FAILED: name -- why"); the
+    # old "^\s+FAILED:" never matched one, so this list came out empty (found 2026-12-18).
+    $failed = (Select-String -Path $report -Pattern "\[WARNING\]\s+FAILED:" | ForEach-Object { ($_.Line -replace "^.*\[WARNING\]\s+", "").Trim() }) -join "`n"
     @(
         "Daily pipeline run FAILED on $stamp (exit=$exit).",
         "",

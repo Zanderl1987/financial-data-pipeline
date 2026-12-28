@@ -59,6 +59,7 @@ import shutil
 import socket
 import sqlite3
 import ssl
+import subprocess
 import sys
 import tempfile
 import threading
@@ -347,8 +348,38 @@ def main() -> int:
         return 1
 
     print("Live check:   OK (quote request succeeded)")
+    ok, detail = push_cloud_token(path)
+    print(f"Cloud copy:   {detail}")
+    if not ok:
+        print("\nWARNING: the PC is renewed, but the GitHub universe-prices job still has the old "
+              "token and will fail once it expires. Fix gh's login and run this again.", file=sys.stderr)
     print("\nSUCCESS -- the Schwab pipelines can run now.")
     return 0
+
+
+# The universe-prices GitHub workflow reads the token store from this repo secret.
+CLOUD_REPO = "Zanderl1987/financial-data-pipeline"
+CLOUD_SECRET = "SCHWAB_TOKENS_DB"
+
+
+def push_cloud_token(path: str, run=subprocess.run) -> tuple[bool, str]:
+    """Copy the token store to the GitHub secret the cloud price job uses.
+
+    The value goes over stdin, never argv (argv shows up in process listings).
+    Returns (ok, one-line detail); never raises.
+    """
+    import base64
+
+    try:
+        with open(path, "rb") as f:
+            encoded = base64.b64encode(f.read()).decode("ascii")
+        done = run(["gh", "secret", "set", CLOUD_SECRET, "-R", CLOUD_REPO],
+                   input=encoded, text=True, capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, f"FAILED to update GitHub secret {CLOUD_SECRET}: {type(exc).__name__}"
+    if done.returncode != 0:
+        return False, f"FAILED to update GitHub secret {CLOUD_SECRET} (gh exit {done.returncode})"
+    return True, f"updated GitHub secret {CLOUD_SECRET} on {CLOUD_REPO}"
 
 
 class _AuthAborted(Exception):
@@ -426,8 +457,17 @@ def _authorize_by_paste(callback_url: str) -> "schwabdev.Client":
     print("from the address bar (it will look like an error page -- that is normal)")
     print("and paste it at the prompt. The code expires in ~30s.")
     print("-" * 70)
+
+    def paste_on_auth(auth_url: str) -> str:
+        print(f"[open] {auth_url}")
+        try:
+            webbrowser.open(auth_url)
+        except Exception:
+            print("Could not open a browser automatically -- open the url above.")
+        return input("Paste the full redirect url: ").strip()
+
     try:
-        return _build_client(callback_url, None)
+        return _build_client(callback_url, paste_on_auth)
     except EOFError as exc:
         # isatty() can report a terminal in environments (Git Bash, agent
         # sessions, some IDE consoles) where the read still hits EOF at once.
@@ -451,15 +491,27 @@ _SCHWABDEV_TOKEN_BOOL_BUG = "'bool' object has no attribute 'get'"
 
 
 def _build_client(callback_url: str, call_on_auth) -> "schwabdev.Client":
+    asked = []
+
+    def on_auth(auth_url: str) -> str:
+        asked.append(auth_url)
+        return call_on_auth(auth_url)
+
     try:
-        return schwabdev.Client(
+        client = schwabdev.Client(
             app_key=os.environ["SCHWAB_API_KEY"],
             app_secret=os.environ["SCHWAB_APP_SECRET"],
             callback_url=callback_url,
             tokens_db=os.environ.get("SCHWAB_TOKEN_PATH", "tokens.db"),
-            open_browser_for_auth=call_on_auth is None,
-            call_on_auth=call_on_auth,
+            open_browser_for_auth=False,
+            call_on_auth=on_auth,
         )
+        # schwabdev asks for a login only when the refresh token has under ~1h
+        # left. The reminder fires up to 48h early, so force one: a run of this
+        # script must always end in a new login (2026-12-15: no browser opened).
+        if not asked:
+            client.update_tokens(force_refresh_token=True)
+        return client
     except KeyError as exc:
         raise _AuthAborted(f"{exc} is not set in .env", code=2) from exc
     except AttributeError as exc:

@@ -64,10 +64,14 @@ class TestPipelineRegistry:
         )
 
     def test_derived_pipelines_in_stage_3(self):
-        """synthetic_options and news_sentiment must be stage 3 (depend on prior outputs)."""
+        """news_sentiment must be stage 3 (depends on prior outputs).
+
+        synthetic_options was the other one until it was unwired 2026-11-29.
+        """
         stage3 = {p.name for p in PIPELINES if p.stage == 3}
-        assert "synthetic_options" in stage3
         assert "news_sentiment" in stage3
+        assert "synthetic_options" not in {p.name for p in PIPELINES}
+        assert "options_chain" not in {p.name for p in PIPELINES}
 
 
 # ── Env-var skip logic ────────────────────────────────────────────────────────

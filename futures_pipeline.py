@@ -16,12 +16,16 @@ Usage:
 """
 
 import datetime
+import io
 import os
 import argparse
+import sys
 import time
 import warnings
+import zipfile
 
 import pandas as pd
+import requests
 import yfinance as yf
 from storage_utils import write_partitioned
 
@@ -30,6 +34,12 @@ warnings.filterwarnings("ignore")
 FUTURES_DIR = os.path.join("storage", "raw", "futures")
 COT_DIR = os.path.join("storage", "raw", "cot")
 REQUEST_INTERVAL = 0.5  # courtesy delay between yfinance calls
+
+# CFTC Legacy futures+options COT files. One bulk zip covers 1995-2016; each later
+# year has its own zip, refreshed weekly (Friday afternoon ET).
+COT_BASE_URL = "https://www.cftc.gov/files/dea/history/"
+COT_HIST_ZIP = "deahistfo_1995_2016.zip"
+COT_FIRST_YEARLY = 2017
 
 # Continuous front-month futures — Yahoo Finance [SYMBOL]=F format
 FUTURES = {
@@ -177,32 +187,58 @@ def _select_cot_cols(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def fetch_cot(backfill: bool) -> pd.DataFrame | None:
-    try:
-        import cot_reports as cot
-    except ImportError:
-        print("  cot_reports not installed. Run: pip install cot_reports")
-        return None
+def _download_cot_zip(name: str) -> pd.DataFrame:
+    """Download one CFTC COT zip and parse its single text file, all in memory.
 
+    Raises on any HTTP or parse error. (The cot_reports library this replaces
+    extracted into the working directory, and the old code turned every failure
+    into a silent exit 0, so COT went unrefreshed from 2026-06-16 while the
+    nightly reported PASS.)
+    """
+    resp = requests.get(COT_BASE_URL + name, timeout=120)
+    resp.raise_for_status()
+    with zipfile.ZipFile(io.BytesIO(resp.content)) as z:
+        members = [m for m in z.namelist() if m.lower().endswith(".txt")]
+        if len(members) != 1:
+            raise RuntimeError(f"{name}: expected one .txt member, found {z.namelist()}")
+        with z.open(members[0]) as fh:
+            return pd.read_csv(fh, low_memory=False)
+
+
+def fetch_cot(backfill: bool) -> pd.DataFrame:
+    """Return Legacy futures+options COT rows. Raises if nothing usable comes back."""
     fetch_ts = datetime.datetime.utcnow().isoformat()
+    year = datetime.datetime.utcnow().year
 
-    try:
-        if backfill:
-            print("Downloading full COT history (1986-present) — may take a few minutes...")
-            df = cot.cot_all(cot_report_type="legacy_futopt")
-        else:
-            year = datetime.datetime.utcnow().year
-            print(f"Downloading COT data for {year}...")
-            df = cot.cot_year(year=year, cot_report_type="legacy_futopt")
-    except Exception as e:
-        print(f"  COT download failed: {e}")
-        return None
+    if backfill:
+        print("Downloading full COT history (1995-present) -- may take a few minutes...")
+        names = [COT_HIST_ZIP] + [f"deahistfo{y}.zip" for y in range(COT_FIRST_YEARLY, year + 1)]
+    else:
+        # The previous year rides along so a January run, before CFTC posts the
+        # new year's file, still succeeds; curated dedup drops the overlap.
+        print(f"Downloading COT data for {year - 1}-{year}...")
+        names = [f"deahistfo{year - 1}.zip", f"deahistfo{year}.zip"]
 
-    if df is None or df.empty:
-        print("  No COT data returned.")
-        return None
+    frames = []
+    for name in names:
+        try:
+            frames.append(_download_cot_zip(name))
+        except requests.HTTPError as e:
+            # Only the current year's file may legitimately be missing (early January).
+            if name == f"deahistfo{year}.zip" and e.response is not None and e.response.status_code == 404:
+                print(f"  {name}: not posted yet (404), skipping")
+                continue
+            raise
+    if not frames:
+        raise RuntimeError("COT: no files downloaded")
+    df = pd.concat(frames, ignore_index=True)
+    if df.empty:
+        raise RuntimeError("COT: downloaded files contained no rows")
 
     df = _select_cot_cols(df)
+    missing = {"market", "date", "open_interest"} - set(df.columns)
+    if missing:
+        raise RuntimeError(f"COT: CFTC columns changed, missing {sorted(missing)}")
     df["fetched_at"] = fetch_ts
 
     markets = df["market"].nunique() if "market" in df.columns else "?"
@@ -220,6 +256,7 @@ def main(backfill=False, skip_futures=False, skip_cot=False):
     today = datetime.datetime.utcnow().strftime("%Y%m%d")
     mode_tag = "backfill" if backfill else "incremental"
     print(f"Mode: {'BACKFILL (full history)' if backfill else 'INCREMENTAL (recent data only)'}")
+    failures = []
 
     if not skip_futures:
         print("\n=== FUTURES OHLCV (yfinance) ===")
@@ -229,17 +266,23 @@ def main(backfill=False, skip_futures=False, skip_cot=False):
             print(f"\nFutures -> {path} ({len(df)} rows, {df['symbol'].nunique()} contracts)")
         else:
             print("No futures data written.")
+            failures.append("futures")
 
     if not skip_cot:
         print("\n=== CFTC COT POSITIONING ===")
-        df = fetch_cot(backfill=backfill)
-        if df is not None and not df.empty:
+        try:
+            df = fetch_cot(backfill=backfill)
             path = write_partitioned(df, COT_DIR, f"cot_{mode_tag}_{today}.parquet")
             print(f"COT -> {path} ({len(df)} rows)")
-        else:
-            print("No COT data written.")
+        except Exception as e:
+            print(f"COT FAILED: {type(e).__name__}: {e}")
+            failures.append("cot")
 
+    if failures:
+        print(f"\n--- FAILED: {', '.join(failures)} ---")
+        return 1
     print("\n--- COMPLETE ---")
+    return 0
 
 
 if __name__ == "__main__":
@@ -251,4 +294,4 @@ if __name__ == "__main__":
     parser.add_argument("--skip-cot", action="store_true",
                         help="Skip CFTC COT positioning download.")
     args = parser.parse_args()
-    main(backfill=args.backfill, skip_futures=args.skip_futures, skip_cot=args.skip_cot)
+    sys.exit(main(backfill=args.backfill, skip_futures=args.skip_futures, skip_cot=args.skip_cot))

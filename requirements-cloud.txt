@@ -1,0 +1,18 @@
+# Packages for the GitHub Actions cloud jobs (cloud_jobs.py, scripts/cloud_collect.py,
+# scripts/cloud_universe_prices.py).
+# Only what run_all.py and the cloud/trial pipelines import; pins match requirements.txt.
+pandas==3.0.3
+numpy==1.26.4
+pyarrow==24.0.0
+duckdb==1.5.4
+requests==2.31.0
+python-dotenv==1.2.2
+yfinance==1.5.1
+beautifulsoup4==4.15.0
+lxml==6.1.1
+pyiceberg==0.11.1
+huggingface_hub==0.35.0
+schwabdev==3.0.5          # universe-prices.yml (schwab_universe_backfill.py)
+openpyxl==3.1.5            # Excel sources (usgs, shiller, pink sheet)
+xlrd                       # old .xls files
+pytrends                   # google_trends

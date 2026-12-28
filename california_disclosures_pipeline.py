@@ -6,6 +6,17 @@ California FPPC Form 700 (Statement of Economic Interests), Schedule A-1
 (Investments -- Stocks, Bonds, and Other Interests, ownership < 10%), for
 State Senate and State Assembly filers. No API key required.
 
+*** SOURCE CLOSED TO AUTOMATED ACCESS SINCE 2026-10-28 -- UNWIRED 2026-12-14. ***
+FPPC now answers POST /Home/SearchDocuments with an empty 403 unless the
+browser first solves a proof-of-work puzzle (Pow.createClient on
+/Home/SearchTicket), the export form carries a honeypot field (hp_token), and
+robots.txt is "User-agent: * / Disallow: /" (it had no relevant Disallow when
+vetted 2026-09-01). That is a deliberate anti-automation gate: NO-GO, do not
+work around it. The nightly showed PASS for 48 days while every search failed
+("no filings for 2026"); a failed search now exits 1. The six tables are
+frozen history (filings through 2026-09). Re-check only if FPPC publishes a
+bulk download or an API.
+
 Source: form700search.fppc.ca.gov ("DisclosureDocs eRetrieval", a Granicus
 product used by the California FPPC). Two real, keyless endpoints:
   - POST /Home/SearchDocuments        filing index (JSON, double-encoded --
@@ -81,6 +92,7 @@ import argparse
 import datetime
 import json
 import os
+import sys
 import time
 
 import pandas as pd
@@ -197,7 +209,9 @@ def fetch_filing_index(session, agency_label, year):
                 "no_reportable_interests": bool(info.get("noReportableInterests")),
             })
         return filings
-    return []
+    # None, not []: a failed search must not read as "no filings this year".
+    # Since 2026-10-28 FPPC answers with an empty 403 (see module docstring).
+    return None
 
 
 def _fetch_pdf(session, index_id):
@@ -789,6 +803,19 @@ def _finalize(rows, fetched_at):
     df["fetched_at"] = fetched_at
     df = df.reset_index(drop=True)
     df["row_index"] = df.groupby("index_id").cumcount()
+    # A date after the statement was filed, or before 1900, is a misread digit run
+    # (seen live: 2061-06-25 and 1122-09-10). Blank the date, keep the row.
+    # Compared as ISO strings (every date here comes from strftime("%Y-%m-%d")):
+    # pd.to_datetime turns a year before 1677 into NaT, and NaT fails every
+    # comparison, so 1122-09-10 slipped through when this compared timestamps.
+    no_filed = pd.Series(None, index=df.index, dtype=object)
+    filed = df["filed_date"] if "filed_date" in df else no_filed
+    for col in ("acquired_date", "disposed_date"):
+        s = df[col]
+        present = s.notna()
+        too_late = present & filed.notna() & (s.astype(str) > filed.astype(str))
+        too_early = present & (s.astype(str) < "1900-01-01")
+        df.loc[too_late | too_early, col] = None
     df["date"] = df["acquired_date"].fillna(df["disposed_date"])
     return df
 
@@ -1527,11 +1554,15 @@ SCHEDULES = {
 
 def collect_year(session, agency_key, agency_label, year, mode, fetched_at,
                   schedules=("a1",)):
+    """Collect one agency/year. Returns False when the filing search failed."""
     print(f"\n[{agency_key} {year}] searching filings...")
     filings = fetch_filing_index(session, agency_label, year)
+    if filings is None:
+        print(f"  ! FAIL: filing search failed for {year}")
+        return False
     if not filings:
         print(f"  no filings for {year}")
-        return
+        return True
     print(f"  {len(filings)} filings")
 
     os.makedirs(CACHE_DIR, exist_ok=True)
@@ -1594,9 +1625,11 @@ def collect_year(session, agency_key, agency_label, year, mode, fetched_at,
               f"{df['filer_last_name'].nunique()} filers, "
               f"{s['no_data']} filings with no data / unfetchable)")
         _clear_checkpoint(s["checkpoint"])
+    return True
 
 
-def main():
+def main(argv=None):
+    """Returns 1 when PyMuPDF is missing or any filing search failed."""
     parser = argparse.ArgumentParser(
         description="California legislature Form 700 schedules A-1/A-2/B/C/D/E "
                     "(keyless, FPPC official source)")
@@ -1608,11 +1641,11 @@ def main():
                         default="both", help="Limit to one chamber")
     parser.add_argument("--schedules", nargs="+", choices=list(SCHEDULES),
                         default=["a1"], help="Which schedules to parse")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if fitz is None:
-        print("PyMuPDF (fitz) not installed -- cannot parse Form 700 PDFs.")
-        return
+        print("! FAIL: PyMuPDF (fitz) not installed -- cannot parse Form 700 PDFs.")
+        return 1
 
     now = datetime.datetime.utcnow()
     fetched_at = now.isoformat()
@@ -1635,13 +1668,19 @@ def main():
 
     session = requests.Session()
     session.headers["User-Agent"] = USER_AGENT
+    failed = []
     for agency_key, agency_label in agencies:
         for year in years:
-            collect_year(session, agency_key, agency_label, year, mode,
-                         fetched_at, schedules=args.schedules)
+            if not collect_year(session, agency_key, agency_label, year, mode,
+                                fetched_at, schedules=args.schedules):
+                failed.append(f"{agency_key} {year}")
 
+    if failed:
+        print(f"\n! FAIL: filing search failed for {', '.join(failed)}")
+        return 1
     print("\n--- CALIFORNIA DISCLOSURES PIPELINE COMPLETE ---")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

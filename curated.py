@@ -32,7 +32,9 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import sys
+import tempfile
 
 import pandas as pd
 
@@ -163,6 +165,28 @@ def _backfill_snapshot_date(table: str, df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+# N-PORT holdings are quarterly, but their pipelines stamped snapshot_date with
+# the fetch day until 2026-12-19, so one quarter sits in raw once per night it
+# was fetched (VOO's 09-30 quarter 17 times, ROBO's 07-31 quarter 60). Dated by
+# reporting period, the copies share one batch key and the newest fetch wins.
+# The pipelines now write this date themselves (iceberg_utils.prepare_nport_rows);
+# this dates the copies already on disk. table -> source prefix.
+_SNAPSHOT_DATE_FROM_PERIOD = {"fund_holdings": "edgar_nport:"}
+
+
+def _date_by_reporting_period(table: str, df: pd.DataFrame) -> pd.DataFrame:
+    prefix = _SNAPSHOT_DATE_FROM_PERIOD.get(table)
+    if not prefix or not {"source", "reporting_period_end", "snapshot_date"} <= set(df.columns):
+        return df
+    mask = (df["source"].astype(str).str.startswith(prefix)
+            & df["reporting_period_end"].notna())
+    if not mask.any():
+        return df
+    df = df.copy()
+    df.loc[mask, "snapshot_date"] = df.loc[mask, "reporting_period_end"]
+    return df
+
+
 # ---------------------------------------------------------------------------
 # Natural-key registry
 # ---------------------------------------------------------------------------
@@ -198,6 +222,10 @@ KEYS: dict[str, list[str]] = {
     "cattle_cash_weekly":     ["report_date", "class", "selling_basis", "grade"],
     # Equity / ETF prices — one bar per symbol per day
     "prices":                 ["symbol", "date"],
+    # Keyed 2026-12-16 (was full-row): one bar per symbol per day, so a
+    # re-fetched bar replaces the old one instead of sitting beside it.
+    # Raw had no (symbol, date) repeats then, so no row changed.
+    "yfinance_universe_prices": ["symbol", "date"],
     "tiingo_prices":          ["symbol", "date"],
     "sector_etfs":            ["symbol", "date"],
     "schwab_quotes":          ["symbol"],            # snapshot table
@@ -207,6 +235,7 @@ KEYS: dict[str, list[str]] = {
     # 38,372), so 11,394 bars were in curated twice. Newest fetch wins.
     "schwab_intraday":        ["symbol", "datetime", "freq_min"],
     "company_profile":        ["symbol"],            # snapshot table
+    "yfinance_overview":      ["symbol", "snapshot_date"],  # one row per symbol per day: keeps history
     "futures":                ["symbol", "date"],
     # Backtester AgProvider (external repo) — one OHLCV bar per symbol per day
     "agriculture":            ["symbol", "date"],
@@ -228,7 +257,13 @@ KEYS: dict[str, list[str]] = {
     "earnings_calendar":      ["symbol", "date"],
     "ibkr_borrow_fee":       ["symbol", "date"],
     "insider_transactions":   ["id"],
-    "institutional_holdings": ["cik", "cusip", "filed_date", "put_call"],
+    # One row per 13F info-table line. (cik, cusip, filed_date, put_call) kept one
+    # of the lines a filing lists a CUSIP on (Berkshire's AAPL: 12). Raw rows from
+    # before 2026-12-14 have no accession/line_no; that history was rebuilt then.
+    "institutional_holdings": ["cik", "accession", "line_no"],
+    # One value per series per period; a revision replaces the old value
+    # (before 2026-12-14 there was no key, so both versions would have been kept).
+    "ecb_rates":              ["series_id", "date"],
     "finnhub_recommendations":["symbol", "period"],
     "sec_ftd":                ["settlement_date", "cusip"],
     "finra_short_interest":   ["symbol", "settlement_date"],
@@ -237,7 +272,6 @@ KEYS: dict[str, list[str]] = {
     "options_history":        ["symbol", "expiration_date", "strike_price", "contract_type", "date"],
     "synthetic_options":      ["symbol", "expiration_date", "strike_price", "contract_type", "vol_method", "model", "date"],
     # Dividends
-    "dividends":              ["symbol", "ex_date"],
     # Fed sentiment — one doc per RSS link
     # Unwired 2026-07-26 (not in CATALOG): requires ANTHROPIC_API_KEY, never set.
     # "fed_speeches":         ["doc_id"],
@@ -378,29 +412,21 @@ KEYS: dict[str, list[str]] = {
     "defillama_protocols":            ['protocol_id', 'fetched_at'],
     "defillama_fees":                 ['protocol_id', 'fetched_at'],
     "defillama_stablecoins":          ['stablecoin_id', 'fetched_at'],
-    "finnhub_esg":                    ['symbol', 'fetched_at'],
     # Unwired 2026-08-28: free-tier 403, superseded by congressional_trades
     # "finnhub_congressional_trading":  ['symbol', 'member_name', 'transaction_date', 'asset_description', 'amount'],
-    "finnhub_supply_chain":           ['symbol', 'side', 'fetched_at'],
     "finnhub_insider_sentiment":      ['symbol', 'obs_year', 'obs_month'],
-    "finnhub_social_sentiment":       ['symbol', 'timestamp'],
     "finnhub_sec_filings":            ['symbol', 'filing_date', 'form_type', 'url'],
-    "finnhub_earnings_quality":       ['symbol', 'fetched_at'],
-    "finnhub_lobbying":               ['symbol', 'start_date', 'lobbying_firm', 'specific_issue'],
+    # One row per Senate LDA filing. The old key named columns the feed never
+    # had, so it fell back to full-row dedup (fixed 2026-12-17).
+    "finnhub_lobbying":               ['symbol', 'document_url'],
     "finnhub_usa_spending":           ['symbol', 'start_date', 'awarding_agency', 'awardee_name', 'amount'],
     "finnhub_uspto_patents":          ['symbol', 'fetched_at'],
-    "finnhub_visa_applications":      ['symbol', 'fetched_at'],
-    "finnhub_economic_calendar":      ['fetched_at'],
+    # One row per DOL case; the newest fetch carries the current caseStatus.
+    # The old key (symbol, fetched_at) kept one case per symbol per fetch:
+    # 15,120 raw rows -> 245 curated (fixed 2026-12-17).
+    "finnhub_visa_applications":      ['symbol', 'caseNumber'],
     "finnhub_earnings_history":        ['symbol', 'obs_year', 'quarter', 'period'],
-    "finnhub_eps_estimates":           ['symbol', 'date', 'freq'],
-    "finnhub_revenue_estimates":       ['symbol', 'date', 'freq'],
-    "finnhub_ownership":               ['symbol', 'holder_name'],
-    "finnhub_splits":                  ['symbol', 'date'],
     "finnhub_peers":                   ['symbol', 'peer'],
-    "finnhub_executives":              ['symbol', 'fetched_at'],
-    "finnhub_filing_sentiment":        ['symbol', 'fetched_at'],
-    "finnhub_transcripts":             ['symbol', 'id'],
-    "finnhub_company_news_sentiment":  ['symbol', 'fetched_at'],
     "tiingo_corporate_actions_dividends":  ['symbol', 'ex_date', 'amount'],
     "tiingo_corporate_actions_splits":     ['symbol', 'ex_date', 'split_factor'],
     "tiingo_corporate_actions_yield":      ['symbol', 'date'],
@@ -466,13 +492,16 @@ KEYS: dict[str, list[str]] = {
     "schwab_options":                  ['symbol', 'expiration_date', 'strike',
                                         'put_call', 'snapshot_date',
                                         'contract_symbol'],
-    # Every run re-downloads CFPB's full current snapshot (~17M rows), so
-    # complaint_id alone is the natural key -- _sort_recency keeps the
-    # newest fetched_at version of a complaint if its status/response fields
-    # changed between runs. In _LARGE_TABLES from the start (unlike
-    # schwab_options above): this is already far past the ~23M/year
-    # threshold that forced that table's transition.
+    # One call report per bank (cert) per quarter (repdte); id is
+    # "<cert>_<repdte>". Keyed 2026-12-16: unkeyed, full-row dedup kept both the
+    # original and the amended figures when a bank refiled, so 484
+    # bank-quarters held 2-3 rows (assets, net income, ROA differed).
+    "fdic_financials":                 ['cert', 'repdte'],
+    # Raw holds the newest full CFPB snapshot plus cfpb_complaints_removed_*
+    # files (complaints CFPB has since dropped, their last version), so
+    # complaint_id alone is the key and the newest fetched_at wins.
     "cfpb_complaints":                 ['complaint_id'],
+    "cfpb_complaint_narratives":       ['complaint_id'],
     # Strike-introduction study (spec 2026-10-01): lossless daily listing diffs
     # from Massive as_of. A chunk re-processed after a crash rewrites the same
     # rows; the key collapses them.
@@ -486,6 +515,101 @@ KEYS: dict[str, list[str]] = {
 
 def _curated_path(table: str) -> str:
     return os.path.join(CURATED_ROOT, table, f"{table}.parquet").replace("\\", "/")
+
+
+def _partial_path(out_path: str) -> str:
+    # Not *.parquet, so neither query.py nor the HF upload glob can pick up a
+    # half-written file left behind by a kill.
+    return out_path + ".partial"
+
+
+def _publish_partial(out_path: str) -> None:
+    os.replace(_partial_path(out_path), out_path)
+
+
+def _discard_partial(out_path: str) -> None:
+    try:
+        os.remove(_partial_path(out_path))
+    except FileNotFoundError:
+        pass
+
+
+def _write_snapshot(df: pd.DataFrame, out_path: str) -> None:
+    """Write a curated snapshot so a crash part-way leaves the old one intact.
+
+    Writing straight over the live file meant a PC shutdown or kill mid-write
+    left a truncated snapshot for query.py and the HF upload (the overnight
+    shutdowns of 2026-12-14/15 killed compaction runs)."""
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    try:
+        df.to_parquet(_partial_path(out_path), index=False, compression="snappy")
+        _publish_partial(out_path)
+    except BaseException:
+        _discard_partial(out_path)
+        raise
+
+
+# DuckDB's default memory limit is 80% of RAM. On 2026-12-15 a prices
+# compaction (in a process already holding pandas memory from earlier tables)
+# committed 52 GB on a 31 GB PC and froze the desktop. With a cap it spills to
+# the temp directory instead. The cap does not cover everything: the process
+# runs 2-5 GB above it. Measured 2026-12-15 (process peaks in brackets):
+# prices runs out at 4GB, finishes at 8GB (11.5 GB); fundamentals_quarterly
+# finishes at 8GB (12.8 GB) but passed 16 GB at 12GB; schwab_options no longer
+# fits in one window at all: see _DEDUP_ONE_AT_A_TIME (0.9 GB peak, 2026-12-27).
+# The spill cap keeps a failing table from filling the disk: the
+# cfpb_complaints attempt wrote ~60 GB of spill before failing.
+_DUCKDB_MEMORY_LIMIT = os.environ.get("FDP_DUCKDB_MEMORY_LIMIT", "8GB")
+_DUCKDB_MEMORY_BY_TABLE: "dict[str, str]" = {}
+_DUCKDB_MAX_SPILL = os.environ.get("FDP_DUCKDB_MAX_SPILL", "25GB")
+_DUCKDB_THREADS = int(os.environ.get("FDP_DUCKDB_THREADS", "16"))
+
+# Tables compaction leaves alone, with the reason printed each run.
+# Empty since 2026-12-16. cfpb_complaints was here while raw held ~106 full
+# copies of the CFPB database (57 GB): its dedup failed every night from
+# 2026-09-08 and filled the disk with spill. The pipeline now keeps one
+# snapshot (one snapshot compacts in ~11 s, 4 GiB peak).
+_COMPACTION_SKIPPED: "dict[str, str]" = {}
+
+# Large tables that are mostly duplicates, deduped in two passes (see
+# _compact_large_table). Measured 2026-12-15 under an 8GB cap: one ROW_NUMBER
+# over every raw row and column needed >41 GB of spill for fundamentals_quarterly
+# (95.8M raw -> 3.7M, 96% duplicates); two passes finish in ~6 min. For a table
+# with few duplicates the first pass is nearly as big as the table and the two
+# passes run out of memory where one does (prices: 56.7M -> 48.5M).
+_TWO_PASS_TABLES = {"fundamentals_quarterly", "fundamentals_annual",
+                    # Daily full re-downloads, ~99% duplicates (2026-12-15).
+                    "policy_rates", "zillow_zhvi", "indeed_job_postings_sector",
+                    "fhfa_hpi", "treasury_dts_operating_cash",
+                    # Re-downloads all quarters since 1992 every run: 12.3M raw
+                    # -> 1.1M (91%), 13.4 GB through pandas (2026-12-15).
+                    "fdic_financials",
+                    # Each run re-reads SEC's recent FTD files: 11.8M raw
+                    # -> 834k (93%), 9.2 GB through pandas (2026-12-15).
+                    "sec_ftd",
+                    # Full re-download every run, like the sector table:
+                    # 11.1M raw -> 127k (98.8%), 6.0 GB through pandas.
+                    "indeed_job_postings_state"}
+
+# Tables deduped one value of this key column at a time, so memory follows the biggest
+# single day, not the whole table. schwab_options gains ~530k rows a day: one window over
+# all of it ran out at 12GB on 2026-12-26 (26M rows) and crashed DuckDB on 12-27.
+# Must be a KEYS column: rows with different values can then never be duplicates.
+_DEDUP_ONE_AT_A_TIME = {"schwab_options": "snapshot_date"}
+_DUCKDB_TEMP_DIR = os.path.join(tempfile.gettempdir(), "fdp_duckdb_spill")
+
+
+def _duckdb_connect(table: "str | None" = None):
+    import duckdb
+
+    os.makedirs(_DUCKDB_TEMP_DIR, exist_ok=True)
+    return duckdb.connect(config={
+        "memory_limit": _DUCKDB_MEMORY_BY_TABLE.get(table, _DUCKDB_MEMORY_LIMIT),
+        "threads": _DUCKDB_THREADS,
+        "temp_directory": _DUCKDB_TEMP_DIR,
+        "max_temp_directory_size": _DUCKDB_MAX_SPILL,
+        "preserve_insertion_order": False,
+    })
 
 
 # Tables too large to materialize as a pandas DataFrame (q.load() + drop_duplicates)
@@ -506,8 +630,27 @@ def _curated_path(table: str) -> str:
 # so the period_end rules below have SQL twins in _compact_large_table().
 # schwab_intraday added 2026-11-14: 7.1M raw rows peaked at 5.7 GB through
 # pandas, enough for the 8 AM job to get other processes killed for memory.
-_LARGE_TABLES = {"prices", "fed_soma", "cfpb_complaints", "schwab_options",
-                 "fundamentals_annual", "fundamentals_quarterly", "schwab_intraday"}
+# fund_holdings added 2026-12-15: 34M raw rows through pandas; the 12-10
+# nightly died allocating 1.62 GiB in it, and the exception ended the whole
+# compaction (every table after it went stale that night). Its batch rule has
+# a SQL twin, _batch_dedup_sql().
+# cfpb_complaint_narratives stays on pandas: frozen at 3.85M rows (~5 GB of
+# text), 6.0 GiB peak there, while DuckDB's ROW_NUMBER window over the full
+# rows ran out of memory under the 8GB cap (2026-12-16).
+_LARGE_TABLES = {"prices", "fed_soma", "cfpb_complaints",
+                 "schwab_options",
+                 "fundamentals_annual", "fundamentals_quarterly", "schwab_intraday",
+                 "fund_holdings",
+                 # Added 2026-12-15: each re-downloads its full history every run
+                 # (96-99% duplicate raw rows, growing daily). Through pandas,
+                 # policy_rates (48.6M raw rows) and zillow_zhvi (25.8M) each
+                 # passed 16 GB within ~70 s.
+                 "policy_rates", "zillow_zhvi", "indeed_job_postings_sector",
+                 "fhfa_hpi", "treasury_dts_operating_cash", "fdic_financials",
+                 # 14.8M raw rows, no duplicates: 11.2 GB through pandas
+                 # (2026-12-15). Single pass: two passes suit only tables
+                 # that are mostly duplicates.
+                 "yfinance_universe_prices", "sec_ftd", "indeed_job_postings_state"}
 
 # ── Batch dedup (whole-snapshot tables) ───────────────────────────────────────
 # Some tables are lists of positions with no natural per-row key. For these,
@@ -555,6 +698,37 @@ def _keep_latest_batch(table: str, df: pd.DataFrame) -> pd.DataFrame:
         one = df.groupby(keys + ["fetched_at"], dropna=False)[_SOURCE_FILE].transform("max")
         df = df[df[_SOURCE_FILE] == one]
     return df
+
+
+def _batch_dedup_sql(source: str, keys: list[str]) -> str:
+    """SQL twin of _keep_latest_batch(), for the DuckDB path.
+
+    Each batch's newest fetched_at, then the newest file among that fetch's
+    files, then every raw row of that (fetch, file): identical rows included.
+    The two aggregates read only the key, fetched_at and file columns, so they
+    spill cheaply. IS NOT DISTINCT FROM groups NULL keys together, as pandas'
+    groupby(dropna=False) does; '=' on fetched_at drops rows without one, as
+    pandas' == does.
+    """
+    cols = ", ".join(keys)
+    s_cols = ", ".join(f"s.{c}" for c in keys)
+
+    def match(alias):
+        return " AND ".join(f"s.{c} IS NOT DISTINCT FROM {alias}.{c}" for c in keys)
+
+    return f"""
+        SELECT s.* EXCLUDE ({_SOURCE_FILE}) FROM {source} s
+        SEMI JOIN (
+            SELECT {s_cols}, s.fetched_at AS _latest, max(s.{_SOURCE_FILE}) AS _file
+            FROM {source} s
+            SEMI JOIN (
+                SELECT {cols}, max(fetched_at) AS _latest FROM {source} GROUP BY ALL
+            ) l
+            ON {match('l')} AND s.fetched_at = l._latest
+            GROUP BY ALL
+        ) p
+        ON {match('p')} AND s.fetched_at = p._latest AND s.{_SOURCE_FILE} = p._file
+    """
 
 
 def _load_raw(table: str) -> pd.DataFrame:
@@ -848,17 +1022,21 @@ def _compact_large_table(table: str) -> "tuple[str, int, int] | None":
     """DuckDB-native equivalent of compact() for oversized tables — returns
     (out_path, raw_rows, curated_rows), or None if there's no raw data."""
     import glob as glob_mod
-    import duckdb
 
-    key = KEYS[table]
+    batch = table in _BATCH_KEYS
+    key = list(_BATCH_KEYS[table]) if batch else KEYS[table]
     glob_path = q.CATALOG[table]
     if not glob_mod.glob(glob_path, recursive=True):
         return None
 
     out_path = _curated_path(table)
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    partition_cols = ", ".join(key)
     raw_scan = f"read_parquet('{glob_path}', union_by_name=True, hive_partitioning=True)"
+    if batch:
+        # As _load_raw(): each row's file, for the one-fetch-one-file rule.
+        raw_scan = (f"(SELECT * EXCLUDE (filename), filename AS {_SOURCE_FILE} "
+                    f"FROM read_parquet('{glob_path}', union_by_name=True, "
+                    f"hive_partitioning=True, filename=True))")
     if table in _SNAPSHOT_DATE_FROM_FETCHED_AT:
         # SQL twin of _backfill_snapshot_date(): pre-column raw files read back
         # as NULL snapshot_date under union_by_name, and a NULL in the PARTITION
@@ -872,16 +1050,32 @@ def _compact_large_table(table: str) -> "tuple[str, int, int] | None":
         )"""
     predicates = [p for p in [_sanity_sql_predicate(table)] if p]
 
-    con = duckdb.connect()
+    parts_dir = None
+    con = _duckdb_connect(table)
     try:
         # A key column added after data accumulated (schwab_options'
         # contract_symbol) is absent from every raw file until the first run
         # that writes it -- PARTITION BY would be a binder error. Read it as NULL.
-        present = {r[0] for r in con.execute(f"DESCRIBE SELECT * FROM {raw_scan}").fetchall()}
+        described = con.execute(f"DESCRIBE SELECT * FROM {raw_scan}").fetchall()
+        present = {r[0] for r in described}
         missing = [c for c in key if c not in present]
-        if missing:
+        if batch:
+            # _keep_latest_batch() groups by the batch columns that exist.
+            key = [c for c in key if c in present]
+        elif missing:
             nulls = ", ".join(f"NULL::VARCHAR AS {c}" for c in missing)
             raw_scan = f"(SELECT *, {nulls} FROM {raw_scan})"
+        if (table in _SNAPSHOT_DATE_FROM_PERIOD
+                and {"source", "reporting_period_end", "snapshot_date"} <= present):
+            # SQL twin of _date_by_reporting_period(), before the batch keys
+            # are read.
+            prefix = _SNAPSHOT_DATE_FROM_PERIOD[table]
+            raw_scan = f"""(
+                SELECT * REPLACE (CASE
+                    WHEN starts_with(source, '{prefix}') AND reporting_period_end IS NOT NULL
+                    THEN reporting_period_end ELSE snapshot_date END AS snapshot_date)
+                FROM {raw_scan}
+            )"""
         if table in _PERIOD_END_TABLES and "period_end" in present:
             # SQL twin of _normalize_period_end(): date-only string before dedup.
             raw_scan = f"""(
@@ -897,26 +1091,79 @@ def _compact_large_table(table: str) -> "tuple[str, int, int] | None":
                                   f"<= TRY_CAST({later} AS DATE), TRUE)")
         where_sanity = f"WHERE {' AND '.join(predicates)}" if predicates else ""
         raw_rows = con.execute(f"SELECT count(*) FROM {raw_scan}").fetchone()[0]
-        deduped = f"""
-            SELECT * EXCLUDE (_rn) FROM (
-                SELECT *, ROW_NUMBER() OVER (
-                    PARTITION BY {partition_cols} ORDER BY fetched_at DESC
-                ) AS _rn
-                FROM {raw_scan}
-                {where_sanity}
-            )
-            WHERE _rn = 1
-        """
+        source = f"(SELECT * FROM {raw_scan} {where_sanity})"
+        partition_cols = ", ".join(key)
+        if batch:
+            deduped = _batch_dedup_sql(source, key)
+            # The pandas path wrote DATE columns as TIMESTAMP (datetime64).
+            # Keep that schema: readers and the published dataset expect it.
+            # Verified 2026-12-15: with this cast, all 33,094,600 fund_holdings
+            # rows from unchanged fetches hash identical to the pandas snapshot.
+            dates = [r[0] for r in described if r[1] == "DATE" and r[0] != _SOURCE_FILE]
+            if dates:
+                casts = ", ".join(f"CAST({c} AS TIMESTAMP) AS {c}" for c in dates)
+                deduped = f"SELECT * REPLACE ({casts}) FROM ({deduped})"
+        elif table in _TWO_PASS_TABLES:
+            # Two passes, so the window never sees the full-width raw table:
+            # each key's newest fetched_at from the key columns alone (a narrow
+            # GROUP BY that spills cheaply), then only the raw rows at that
+            # time. IS NOT DISTINCT FROM keeps NULL key values grouped, as
+            # PARTITION BY does; a key whose rows all lack fetched_at keeps them
+            # all. The ROW_NUMBER below then only breaks same-time ties.
+            match = " AND ".join(f"s.{c} IS NOT DISTINCT FROM l.{c}" for c in key)
+            source = f"""(
+                SELECT s.* FROM {source} s
+                SEMI JOIN (
+                    SELECT {partition_cols}, max(fetched_at) AS _latest
+                    FROM {source} GROUP BY ALL
+                ) l
+                ON {match} AND s.fetched_at IS NOT DISTINCT FROM l._latest
+            )"""
+        if not batch:
+            deduped = f"""
+                SELECT * EXCLUDE (_rn) FROM (
+                    SELECT *, ROW_NUMBER() OVER (
+                        PARTITION BY {partition_cols} ORDER BY fetched_at DESC NULLS LAST
+                    ) AS _rn
+                    FROM {source}
+                )
+                WHERE _rn = 1
+            """
         select_sql = _backadjust_sql(table, deduped, con) or deduped
-        con.execute(f"""
-            COPY ({select_sql}) TO '{out_path}'
-                 (FORMAT PARQUET, COMPRESSION SNAPPY)
-        """)
-        curated_rows = con.execute(
-            f"SELECT count(*) FROM read_parquet('{out_path}')"
-        ).fetchone()[0]
+        partial = _partial_path(out_path)
+        slice_col = _DEDUP_ONE_AT_A_TIME.get(table)
+        if slice_col:
+            parts_dir = tempfile.mkdtemp(prefix=f"{table}_", dir=_DUCKDB_TEMP_DIR)
+            values = [r[0] for r in con.execute(
+                f"SELECT DISTINCT {slice_col} FROM {source} ORDER BY 1").fetchall()]
+            for i, value in enumerate(values):
+                part_sql = f"""
+                    SELECT * EXCLUDE (_rn) FROM (
+                        SELECT *, ROW_NUMBER() OVER (
+                            PARTITION BY {partition_cols} ORDER BY fetched_at DESC NULLS LAST
+                        ) AS _rn
+                        FROM {source} WHERE {slice_col} IS NOT DISTINCT FROM $value
+                    ) WHERE _rn = 1"""
+                con.execute(f"COPY ({part_sql}) TO '{parts_dir}/{i:05d}.parquet' "
+                            "(FORMAT PARQUET, COMPRESSION SNAPPY)", {"value": value})
+            if values:
+                select_sql = f"SELECT * FROM read_parquet('{parts_dir}/*.parquet')"
+        try:
+            con.execute(f"""
+                COPY ({select_sql}) TO '{partial}'
+                     (FORMAT PARQUET, COMPRESSION SNAPPY)
+            """)
+            curated_rows = con.execute(
+                f"SELECT count(*) FROM read_parquet('{partial}')"
+            ).fetchone()[0]
+            _publish_partial(out_path)
+        except BaseException:
+            _discard_partial(out_path)
+            raise
     finally:
         con.close()
+        if parts_dir:
+            shutil.rmtree(parts_dir, ignore_errors=True)
     return out_path, raw_rows, curated_rows
 
 
@@ -958,11 +1205,16 @@ def _dedup_subset(table: str, df: pd.DataFrame) -> list[str]:
 
 
 def _sort_recency(df: pd.DataFrame) -> pd.DataFrame:
-    """Sort so the freshest version of a key sorts last (kept by keep='last')."""
+    """Sort so the freshest version of a key sorts last (kept by keep='last').
+
+    A blank recency value counts as the OLDEST. pandas puts NaN last by default,
+    which made keep='last' prefer a row with no fetched_at over a dated one:
+    treasury_dts_operating_cash curated kept 10,000 blank rows that way.
+    """
     order = [c for c in ("fetched_at", "filed", "filing_date", "filed_date", "last_refreshed") if c in df.columns]
     if not order:
         return df
-    return df.sort_values(order, kind="stable")
+    return df.sort_values(order, kind="stable", na_position="first")
 
 
 def dedup(table: str, df: pd.DataFrame) -> pd.DataFrame:
@@ -972,6 +1224,7 @@ def dedup(table: str, df: pd.DataFrame) -> pd.DataFrame:
     df = _normalize_period_end(table, df)
     df = _drop_out_of_order_dates(table, df)
     df = _backfill_snapshot_date(table, df)
+    df = _date_by_reporting_period(table, df)
     df = _drop_zero_bars(table, df)
     if table in _BATCH_KEYS and "fetched_at" in df.columns:
         df = _keep_latest_batch(table, df)
@@ -990,6 +1243,9 @@ def compact(table: str) -> "str | None":
     """
     if table not in q.CATALOG:
         raise ValueError(f"Unknown table '{table}'. Available: {sorted(q.CATALOG)}")
+    if table in _COMPACTION_SKIPPED:
+        print(f"  {table}: {_COMPACTION_SKIPPED[table]}")
+        return None
 
     if table in _LARGE_TABLES:
         with _raw_reads():
@@ -1006,8 +1262,7 @@ def compact(table: str) -> "str | None":
 
     clean = dedup(table, raw)
     out_path = _curated_path(table)
-    os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    clean.to_parquet(out_path, index=False, compression="snappy")
+    _write_snapshot(clean, out_path)
     q.reload()
     return out_path
 
@@ -1022,6 +1277,10 @@ def compact_all(tables: "list[str] | None" = None, verbose: bool = True) -> pd.D
     rows = []
     with _raw_reads():
         for name in names:
+            if name in _COMPACTION_SKIPPED:
+                if verbose:
+                    print(f"  {name:28s} {_COMPACTION_SKIPPED[name]}")
+                continue
             if name in _LARGE_TABLES:
                 try:
                     result = _compact_large_table(name)
@@ -1054,10 +1313,15 @@ def compact_all(tables: "list[str] | None" = None, verbose: bool = True) -> pd.D
                 continue
             if raw.empty:
                 continue
-            clean = dedup(name, raw)
-            out_path = _curated_path(name)
-            os.makedirs(os.path.dirname(out_path), exist_ok=True)
-            clean.to_parquet(out_path, index=False, compression="snappy")
+            try:
+                clean = dedup(name, raw)
+                _write_snapshot(clean, _curated_path(name))
+            except Exception as e:  # noqa: BLE001 — one table's failure must not end the run
+                # 2026-12-10: a MemoryError here ended the whole compaction,
+                # so every table after fund_holdings stayed stale that night.
+                if verbose:
+                    print(f"  {name:28s} ERROR {str(e)[:50]}")
+                continue
 
             removed = len(raw) - len(clean)
             pct = round(100 * removed / len(raw), 1) if len(raw) else 0.0

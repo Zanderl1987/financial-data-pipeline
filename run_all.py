@@ -14,7 +14,7 @@ Usage
   python run_all.py --backfill             # full available history
   python run_all.py --stage 1              # free/public sources only
   python run_all.py --only commodity_macro,gas_prices,finnhub
-  python run_all.py --skip fundamentals,synthetic_options
+  python run_all.py --skip fundamentals,news_sentiment
   python run_all.py --dry-run              # print commands, don't execute
   python run_all.py --no-validate          # skip post-run validation
   python run_all.py --no-compact           # skip post-run curated compaction
@@ -35,6 +35,7 @@ from dotenv import load_dotenv
 REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, REPO_ROOT)
 
+import cloud_jobs
 import curated
 from validate import validate_table
 from logging_utils import get_logger, log_pipeline_failure
@@ -88,6 +89,14 @@ PIPELINES: list[PipelineSpec] = [
         backfill_args=["--backfill"],
     ),
     PipelineSpec(
+        name="agriculture",
+        file="agriculture_pipeline.py",
+        desc="yfinance agricultural futures OHLCV, 13 contracts (keyless)",
+        stage=1,
+        tables=["agriculture"],
+        backfill_args=["--backfill"],
+    ),
+    PipelineSpec(
         name="short_interest",
         file="short_interest_pipeline.py",
         desc="yfinance + FINRA Reg SHO + SEC fails-to-deliver",
@@ -101,10 +110,11 @@ PIPELINES: list[PipelineSpec] = [
         file="finnhub_pipeline.py",
         desc="Finnhub profile, quotes, metrics, recommendations, news",
         stage=1,
+        # finnhub_price_targets/finnhub_upgrades removed 2026-12-17: paid-only
+        # endpoints (403), the tables never held a row.
         tables=[
             "finnhub_profile", "finnhub_quotes", "finnhub_metrics",
-            "finnhub_recommendations", "finnhub_price_targets",
-            "finnhub_upgrades", "finnhub_news",
+            "finnhub_recommendations", "finnhub_news",
         ],
         requires_env=["FINNHUB_API_KEY"],
         backfill_args=["--backfill"],
@@ -118,15 +128,20 @@ PIPELINES: list[PipelineSpec] = [
         requires_env=["FINNHUB_API_KEY"],
         backfill_args=["--backfill"],
     ),
-    PipelineSpec(
-        name="dividends",
-        file="dividend_pipeline.py",
-        desc="Finnhub per-symbol cash dividend history",
-        stage=1,
-        tables=["dividends"],
-        requires_env=["FINNHUB_API_KEY"],
-        backfill_args=["--backfill"],
-    ),
+    # Unwired 2026-12-17: Finnhub /stock/dividend2 has refused every symbol
+    # (HTTP 403, paid plan only) since before 2026-08-01, so the `dividends`
+    # table never held a row while this step showed PASS every night. The table
+    # left the catalog; analytics/events.py reads alpha_vantage_dividends. The
+    # script now exits 1 when it gets nothing; re-wire it only with a paid key.
+    # PipelineSpec(
+    #     name="dividends",
+    #     file="dividend_pipeline.py",
+    #     desc="Finnhub per-symbol cash dividend history",
+    #     stage=1,
+    #     tables=["dividends"],
+    #     requires_env=["FINNHUB_API_KEY"],
+    #     backfill_args=["--backfill"],
+    # ),
     PipelineSpec(
         name="fundamentals",
         file="fundamentals_pipeline.py",
@@ -183,6 +198,7 @@ PIPELINES: list[PipelineSpec] = [
         desc="IMF Primary Commodity Prices — 14 series across 4 categories",
         stage=1,
         tables=["imf_commodities"],
+        requires_env=["FRED_API_KEY"],
         backfill_args=["--backfill"],
         timeout=600,
     ),
@@ -192,6 +208,7 @@ PIPELINES: list[PipelineSpec] = [
         desc="Metals spot prices (FRED) — copper, aluminum, nickel, lead, iron ore, tin",
         stage=1,
         tables=["metals_spot"],
+        requires_env=["FRED_API_KEY"],
         backfill_args=["--backfill"],
         timeout=600,
     ),
@@ -216,9 +233,9 @@ PIPELINES: list[PipelineSpec] = [
     PipelineSpec(
         name="cfpb_complaints",
         file="cfpb_complaints_pipeline.py",
-        desc="CFPB consumer complaint database -- full bulk CSV snapshot re-downloaded each run (~17M rows, ~1.4GB compressed)",
+        desc="CFPB consumer complaint database -- full bulk CSV snapshot re-downloaded each run (~20M rows, ~1.4GB compressed); raw keeps only the newest",
         stage=1,
-        tables=["cfpb_complaints"],
+        tables=["cfpb_complaints", "cfpb_complaint_narratives"],
         backfill_args=["--backfill"],
         timeout=1800,
     ),
@@ -236,9 +253,32 @@ PIPELINES: list[PipelineSpec] = [
         # (symbol, expiration_date, strike_price, contract_type, date), so
         # overlapping short pulls accumulate cleanly. Measured 2026-08-11:
         # ~8 min for AAPL alone at --min-oi 500 (1,158 of 2,694 contracts).
-        incremental_args=["--range", "5d", "--min-oi", "500"],
+        # Since 2026-12-10 every night fetches ~5,200 contracts (weeknights used to
+        # see ~50 above the OI cut), 36-39 awake min, and two nights (12-13, 12-18)
+        # hit the old 60-min timeout on a flaky network. The kill lost the symbol in
+        # progress, so the pipeline now stops itself at --time-budget (awake seconds,
+        # like this timeout), saves what it has and exits 1; the timeout sits 10 min
+        # above it as the backstop. scripts/yahoo_options_watch.py flags runs that
+        # stop early or use over 75% of the budget.
+        incremental_args=["--range", "5d", "--min-oi", "500", "--time-budget", "4800"],
         backfill_args=["--range", "max"],
-        timeout=3600,
+        timeout=5400,
+    ),
+    PipelineSpec(
+        name="yfinance_universe",
+        file="yfinance_universe_backfill.py",
+        desc="Yahoo split/dividend-adjusted daily OHLCV, Russell 3000 + stored symbols (strategy-catalog equity panel)",
+        # Stage 1: reads only the securities Iceberg table for its universe.
+        # Wired 2026-12-18; until then the table had no refresh job (most symbols
+        # stopped 2026-08-07). --incremental appends new days and re-fetches the full
+        # history of any symbol whose adj_close was re-based by a dividend or split.
+        # Measured 2026-12-18: 50 symbols per request, ~2.4 s for a 14-day window and
+        # ~4 s for full history, so ~3 min a night plus ~1 full batch per ~50 re-based
+        # symbols; a catch-up of every symbol is ~6 min.
+        stage=1,
+        tables=["yfinance_universe_prices"],
+        incremental_args=["--incremental"],
+        timeout=1800,
     ),
     PipelineSpec(
         name="simfin",
@@ -349,7 +389,7 @@ PIPELINES: list[PipelineSpec] = [
         stage=1,
         tables=["crypto_market", "crypto_history"],
         backfill_args=["--backfill"],
-        timeout=600,
+        timeout=2400,  # 84 s on the PC; GitHub's shared addresses hit the rate limit and back off
     ),
     PipelineSpec(
         name="forex",
@@ -386,22 +426,26 @@ PIPELINES: list[PipelineSpec] = [
         stage=1,
         tables=["congressional_trades"],
         backfill_args=["--backfill"],
-        timeout=300,
+        timeout=1200,  # ~500 House PDFs to parse per run
     ),
-    PipelineSpec(
-        name="california_disclosures",
-        file="california_disclosures_pipeline.py",
-        desc="California legislature Form 700 schedules A-1/A-2/B/C/D/E (investments, business entities/trusts, real property, income/loans, gifts, travel payments) -- FPPC eRetrieval (keyless)",
-        stage=1,
-        tables=["california_disclosures", "california_disclosures_business",
-                "california_disclosures_property",
-                "california_disclosures_income_loans",
-                "california_disclosures_gifts",
-                "california_disclosures_travel_gifts"],
-        backfill_args=["--backfill", "--schedules", "a1", "a2", "b", "c", "d", "e"],
-        incremental_args=["--schedules", "a1", "a2", "b", "c", "d", "e"],
-        timeout=300,
-    ),
+    # california_disclosures UNWIRED 2026-12-14: since 2026-10-28 FPPC gates its
+    # search behind a proof-of-work puzzle and robots.txt disallows everything, so
+    # every nightly search failed while the step showed PASS. NO-GO, not a bug to
+    # work around; the six tables are frozen history. See the pipeline docstring.
+    # PipelineSpec(
+    #     name="california_disclosures",
+    #     file="california_disclosures_pipeline.py",
+    #     desc="California legislature Form 700 schedules A-1/A-2/B/C/D/E (investments, business entities/trusts, real property, income/loans, gifts, travel payments) -- FPPC eRetrieval (keyless)",
+    #     stage=1,
+    #     tables=["california_disclosures", "california_disclosures_business",
+    #             "california_disclosures_property",
+    #             "california_disclosures_income_loans",
+    #             "california_disclosures_gifts",
+    #             "california_disclosures_travel_gifts"],
+    #     backfill_args=["--backfill", "--schedules", "a1", "a2", "b", "c", "d", "e"],
+    #     incremental_args=["--schedules", "a1", "a2", "b", "c", "d", "e"],
+    #     timeout=300,
+    # ),
     PipelineSpec(
         name="patents",
         file="patents_pipeline.py",
@@ -436,7 +480,7 @@ PIPELINES: list[PipelineSpec] = [
         stage=1,
         tables=["usgs_mcs_helium"],
         backfill_args=["--backfill"],
-        timeout=300,
+        timeout=1200,  # ScienceBase is often slow: 274 s and a 300 s timeout on 2026-12-27
     ),
     PipelineSpec(
         name="usgs_ds140",
@@ -729,9 +773,9 @@ PIPELINES: list[PipelineSpec] = [
     PipelineSpec(
         name="company_profile",
         file="company_profile_pipeline.py",
-        desc="Company business description, sector/industry, HQ, website (yfinance, keyless, broad S&P 500 universe)",
+        desc="Company description, sector/industry, HQ + daily valuation/fundamentals overview (yfinance, keyless, broad S&P 500 universe)",
         stage=1,
-        tables=["company_profile"],
+        tables=["company_profile", "yfinance_overview"],
         timeout=900,
     ),
     PipelineSpec(
@@ -814,9 +858,9 @@ PIPELINES: list[PipelineSpec] = [
     PipelineSpec(
         name="alpha_vantage_fundamentals",
         file="alpha_vantage_fundamentals_pipeline.py",
-        desc="Alpha Vantage fundamentals -- overview, statements, earnings, dividends, insider, news, movers",
+        desc="Alpha Vantage fundamentals -- statements, earnings, dividends, insider, movers",
         stage=1,
-        tables=['alpha_vantage_overview', 'alpha_vantage_income_statement', 'alpha_vantage_balance_sheet', 'alpha_vantage_cash_flow', 'alpha_vantage_earnings', 'alpha_vantage_earnings_calendar', 'alpha_vantage_dividends', 'alpha_vantage_insider_transactions', 'alpha_vantage_news_sentiment', 'alpha_vantage_top_gainers_losers'],
+        tables=['alpha_vantage_income_statement', 'alpha_vantage_balance_sheet', 'alpha_vantage_cash_flow', 'alpha_vantage_earnings', 'alpha_vantage_earnings_calendar', 'alpha_vantage_dividends', 'alpha_vantage_insider_transactions', 'alpha_vantage_top_gainers_losers'],
         requires_env=['ALPHA_VANTAGE_API_KEY'],
         backfill_args=['--backfill'],
         timeout=900,
@@ -1081,9 +1125,12 @@ PIPELINES: list[PipelineSpec] = [
     PipelineSpec(
         name="finnhub_expansion",
         file="finnhub_expansion_pipeline.py",
-        desc="Finnhub alt-data expansion -- ESG, lobbying, patents, econ calendar, etc",
+        desc="Finnhub alt-data -- insider sentiment, SEC filings, lobbying, contracts, patents, visas",
         stage=1,
-        tables=['finnhub_esg', 'finnhub_supply_chain', 'finnhub_insider_sentiment', 'finnhub_social_sentiment', 'finnhub_sec_filings', 'finnhub_earnings_quality', 'finnhub_lobbying', 'finnhub_usa_spending', 'finnhub_uspto_patents', 'finnhub_visa_applications', 'finnhub_economic_calendar'],
+        # esg, supply_chain, social_sentiment, earnings_quality, economic_calendar
+        # (and congressional_trading) removed 2026-12-17: paid-only endpoints that
+        # 403'd for every symbol; those tables never held a row.
+        tables=['finnhub_insider_sentiment', 'finnhub_sec_filings', 'finnhub_lobbying', 'finnhub_usa_spending', 'finnhub_uspto_patents', 'finnhub_visa_applications'],
         requires_env=['FINNHUB_API_KEY'],
         backfill_args=['--backfill'],
         timeout=1200,
@@ -1091,9 +1138,12 @@ PIPELINES: list[PipelineSpec] = [
     PipelineSpec(
         name="finnhub_fundamentals",
         file="finnhub_fundamentals_pipeline.py",
-        desc="Finnhub fundamentals -- earnings, estimates, ownership, splits, peers, executives, transcripts",
+        desc="Finnhub fundamentals -- earnings history, peers",
         stage=1,
-        tables=['finnhub_earnings_history', 'finnhub_eps_estimates', 'finnhub_revenue_estimates', 'finnhub_ownership', 'finnhub_splits', 'finnhub_peers', 'finnhub_executives', 'finnhub_filing_sentiment', 'finnhub_transcripts', 'finnhub_company_news_sentiment'],
+        # eps/revenue estimates, ownership, splits, executives, filing_sentiment,
+        # transcripts, company_news_sentiment removed 2026-12-17: paid-only
+        # endpoints that 403'd for every symbol; those tables never held a row.
+        tables=['finnhub_earnings_history', 'finnhub_peers'],
         requires_env=['FINNHUB_API_KEY'],
         backfill_args=['--backfill'],
         timeout=900,
@@ -1221,14 +1271,22 @@ PIPELINES: list[PipelineSpec] = [
         # ~12min + ~2min for the bisected SPY/QQQ -- headroom kept for slow days.
         timeout=3600,
     ),
-    PipelineSpec(
-        name="options_chain",
-        file="options_chain_pipeline.py",
-        desc="Schwab options metrics and chain snapshot",
-        stage=2,
-        tables=["options_metrics", "options_chain"],
-        requires_env=["SCHWAB_API_KEY", "SCHWAB_APP_SECRET"],
-    ),
+    # Unwired 2026-11-29: duplicated by schwab_options. Since 2026-10-01
+    # schwab_options holds full chains for ~512 symbols, including every DJIA
+    # name this pipeline pulled, with the same same-day total open interest
+    # (median difference 0 over 540 symbol-days). options_metrics is exactly
+    # the sums of options_chain. Both tables keep their frozen history; the
+    # options_chain rows for 2026-08-11..09-30 are the only full DJIA chains
+    # for those days (schwab_options then held ~320 contracts per symbol).
+    # analytics/options.py still reads options_chain as an iv_summary fallback.
+    # PipelineSpec(
+    #     name="options_chain",
+    #     file="options_chain_pipeline.py",
+    #     desc="Schwab options metrics and chain snapshot",
+    #     stage=2,
+    #     tables=["options_metrics", "options_chain"],
+    #     requires_env=["SCHWAB_API_KEY", "SCHWAB_APP_SECRET"],
+    # ),
     PipelineSpec(
         name="schwab_intraday",
         file="schwab_intraday_pipeline.py",
@@ -1257,15 +1315,21 @@ PIPELINES: list[PipelineSpec] = [
         backfill_args=["--backfill"],
     ),
     # ── Stage 3 — Derived (depends on Stage 1/2 output) ────────────────────────
-    PipelineSpec(
-        name="synthetic_options",
-        file="synthetic_options_pipeline.py",
-        desc="BSM/BS2002 synthetic option pricing (requires prices table)",
-        stage=3,
-        tables=["synthetic_options"],
-        backfill_args=["--backfill"],
-        timeout=1200,
-    ),
+    # Unwired 2026-11-29: model output (BSM/BS2002 on realized vol) with no
+    # consumer except scratch/validate_synthetic_options.py. A price built from
+    # realized vol carries no implied-vs-realized gap, so it cannot stand in
+    # for market option prices. The pipeline still runs by hand and can
+    # rebuild any history from prices; the table keeps its frozen rows
+    # (2026-06-16..11-24). pricing_models.py stays.
+    # PipelineSpec(
+    #     name="synthetic_options",
+    #     file="synthetic_options_pipeline.py",
+    #     desc="BSM/BS2002 synthetic option pricing (requires prices table)",
+    #     stage=3,
+    #     tables=["synthetic_options"],
+    #     backfill_args=["--backfill"],
+    #     timeout=1200,
+    # ),
     PipelineSpec(
         name="news_sentiment",
         file="news_sentiment_pipeline.py",
@@ -1293,6 +1357,18 @@ PIPELINES: list[PipelineSpec] = [
         timeout=1800,
     ),
 ]
+
+# First in stage 1: copy what the cloud collect (GitHub Actions) uploaded, so run_all
+# rebuilds those pipelines' curated tables. The pipelines themselves run in the cloud and are
+# off the PC's job lists; see cloud_jobs.py.
+PIPELINES.insert(0, PipelineSpec(
+    name="cloud_landing",
+    file="cloud_landing_pipeline.py",
+    desc="Copy the cloud collect's raw files (GitHub Actions -> HF landing dataset) into storage/raw",
+    stage=1,
+    tables=sorted({t for p in PIPELINES if p.name in cloud_jobs.CLOUD_PIPELINES for t in p.tables}),
+    timeout=600,
+))
 
 
 # ── Run result ─────────────────────────────────────────────────────────────────
@@ -1370,7 +1446,9 @@ def run_pipeline(
         result = subprocess.run(
             cmd, timeout=spec.timeout, capture_output=True,
             text=True, encoding="utf-8",
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            # Unbuffered: piped stdout is block-buffered, and a timeout kill
+            # discards the buffer, so a hung pipeline left an empty failure log.
+            env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"},
         )
         duration = time.time() - t0
         output = (result.stdout or "") + (result.stderr or "")
@@ -1383,7 +1461,9 @@ def run_pipeline(
                               f"exit {result.returncode} -- log: {fail_path}")
     except subprocess.TimeoutExpired as exc:
         duration = time.time() - t0
-        output = (exc.stdout or "") + (exc.stderr or "")
+        # On Linux the captured output of a timeout is bytes even with text=True.
+        output = "".join(s.decode("utf-8", "replace") if isinstance(s, bytes) else s
+                         for s in (exc.stdout, exc.stderr) if s)
         if output:
             _echo(output)
         log.error("%s timed out after %ds", spec.name, spec.timeout)

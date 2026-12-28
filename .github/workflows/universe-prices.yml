@@ -1,0 +1,117 @@
+# Weekday catch-up of daily price bars for the ~27.7k-symbol universe, on GitHub's servers.
+# Replaced the PC's SchwabUniverseIncrementalPrices task on 2026-12-14. The shards upload raw
+# Parquet to the landing dataset; the PC's nightly run pulls them in (cloud_landing) and
+# rebuilds and publishes curated `prices`. See scripts/cloud_universe_prices.py and
+# docs/AUTOMATION.md "universe-prices".
+name: universe-prices
+# The folder in the run title lets the gate below tell raw runs from test runs.
+run-name: universe-prices (${{ inputs.prefix || 'raw' }})
+
+on:
+  schedule:
+    - cron: "30 22 * * 1-5"   # 5:30 PM Eastern, after the close; done before the PC's 2 AM run
+  workflow_dispatch:
+    inputs:
+      prefix:
+        description: "Landing folder (raw = pulled by the PC; test = never pulled)"
+        default: "test"
+      max_symbols:
+        description: "Symbols per shard (test runs; empty = all)"
+        default: ""
+
+permissions:
+  contents: read
+
+# One run at a time: a second run waits, and its gate then sees the first one's result.
+concurrency:
+  group: universe-prices
+  cancel-in-progress: false
+
+jobs:
+  # GitHub starts scheduled runs hours late, so this workflow is also started by
+  # workflow_dispatch with prefix=raw (pipeline-dashboard: scripts/dispatch_workflows.ps1 and
+  # sql/dispatch_cron.sql). A raw run is skipped when an earlier raw run of the same UTC day
+  # finished every shard. One that failed does not block a retry: the window reaches back over
+  # whatever it missed.
+  gate:
+    if: github.repository == 'Zanderl1987/financial-data-pipeline'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      go: ${{ steps.check.outputs.go }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          PREFIX: ${{ inputs.prefix || 'raw' }}
+        run: |
+          if [ "$PREFIX" != "raw" ]; then echo "go=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          today=$(date -u +%F)
+          ids=$(gh api -X GET "repos/$REPO/actions/workflows/universe-prices.yml/runs" -f created=">=$today" \
+                -f per_page=50 \
+                --jq ".workflow_runs[] | select(.id != $RUN_ID and (.display_title | endswith(\"(raw)\"))) | .id")
+          for id in $ids; do
+            ok=$(gh api "repos/$REPO/actions/runs/$id/jobs" \
+                 --jq '[.jobs[] | select((.name | startswith("fetch")) and .conclusion == "success")] | length')
+            if [ "$ok" -ge 3 ]; then
+              echo "Run $id already fetched every shard today ($today UTC); not fetching again."
+              echo "go=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "go=true" >> "$GITHUB_OUTPUT"
+
+  plan:
+    needs: gate
+    if: needs.gate.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      days: ${{ steps.window.outputs.days }}
+      stamp: ${{ steps.window.outputs.stamp }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install huggingface_hub==0.35.0
+      - id: window
+        run: python scripts/cloud_universe_prices.py window
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+
+  fetch:
+    needs: plan
+    runs-on: ubuntu-latest
+    # ~2.3 h a shard at the PC's pace; GitHub's hard limit is 6 h.
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      max-parallel: 1   # Schwab's per-app rate limit: parallel shards would only queue
+      matrix:
+        shard: [1, 2, 3]   # = cloud_jobs.UNIVERSE_SHARDS (a test checks)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-cloud.txt
+      - run: pip install -r requirements-cloud.txt
+      - name: Fetch shard ${{ matrix.shard }} and upload
+        run: >-
+          python scripts/cloud_universe_prices.py run
+          --shard ${{ matrix.shard }}
+          --days ${{ needs.plan.outputs.days }}
+          --stamp ${{ needs.plan.outputs.stamp }}
+          --prefix ${{ inputs.prefix || 'raw' }}
+          ${{ inputs.max_symbols && format('--max-symbols {0}', inputs.max_symbols) || '' }}
+        env:
+          PYTHONIOENCODING: utf-8
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          SCHWAB_API_KEY: ${{ secrets.SCHWAB_API_KEY }}
+          SCHWAB_APP_SECRET: ${{ secrets.SCHWAB_APP_SECRET }}
+          SCHWAB_TOKENS_DB: ${{ secrets.SCHWAB_TOKENS_DB }}

@@ -43,6 +43,7 @@ Note: Finviz provides 15-minute delayed quotes on the free tier.
 import argparse
 import datetime
 import io
+import json
 import os
 import re
 import time
@@ -286,6 +287,54 @@ def _find_table_with_col(html: str, col_name: str) -> pd.DataFrame:
     return best
 
 
+# Since ~2026-10-17 screener.ashx redirects to /screener/stocks, which renders the results
+# grid client-side: the page has NO <table> at all, so _find_table_with_col found nothing and
+# movers/screener/financials wrote no rows for ~8 weeks while the run still exited 0. The rows
+# now ship as JSON in <script type="application/json" data-ssr-props="ssr-island-N">, under
+# data.rows[i].text / .numbers, with data.totalCount. Columns are mapped back to the old
+# table headers so _normalize_cols yields the same column names as the history.
+# Note: marketCap is in $ millions. The old HTML cell ("3.5T") never coerced, so market_cap
+# was NaN in every file before this change.
+_SSR_PROPS_RE = re.compile(
+    r'<script type="application/json" data-ssr-props="[^"]*">(.*?)</script>', re.S
+)
+_SCREENER_JSON_COLUMNS: dict[str, list[tuple[str, str]]] = {
+    "111": [  # overview
+        ("ticker", "Ticker"), ("company", "Company"), ("sector", "Sector"),
+        ("industry", "Industry"), ("country", "Country"), ("marketCap", "Market Cap"),
+        ("PE", "P/E"), ("price", "Price"), ("change", "Change"), ("volume", "Volume"),
+    ],
+    "161": [  # financial
+        ("ticker", "Ticker"), ("marketCap", "Market Cap"), ("dividendYield", "Dividend"),
+        ("roa", "ROA"), ("roe", "ROE"), ("roi", "ROIC"), ("curRatio", "Curr R"),
+        ("quickRatio", "Quick R"), ("ltdebtEq", "LTDebt/Eq"), ("debtEq", "Debt/Eq"),
+        ("grossMargin", "Gross M"), ("operMargin", "Oper M"), ("netMargin", "Profit M"),
+        ("earningsDate", "Earnings"), ("price", "Price"), ("change", "Change"),
+        ("volume", "Volume"),
+    ],
+}
+
+
+def _screener_json(html: str, view: str) -> tuple[pd.DataFrame, int] | None:
+    """(rows, totalCount) from the screener page's embedded JSON, or None if the page has
+    no screener data block. `view` is the request's v= param (111 overview, 161 financial)."""
+    cols = _SCREENER_JSON_COLUMNS[view]
+    for m in _SSR_PROPS_RE.finditer(html):
+        try:
+            props = json.loads(m.group(1))
+        except ValueError:
+            continue
+        data = props.get("data") if isinstance(props, dict) else None
+        if not isinstance(data, dict) or "rows" not in data:
+            continue
+        out = []
+        for row in data["rows"]:
+            merged = {**row.get("text", {}), **row.get("numbers", {})}
+            out.append({header: merged.get(key) for key, header in cols})
+        return pd.DataFrame(out, columns=[h for _, h in cols]), int(data.get("totalCount") or 0)
+    return None
+
+
 def _get_screener_total(html: str) -> int:
     """Extract the total result count shown on a Finviz screener page."""
     m = re.search(r"([\d,]+)\s*Total", html)
@@ -313,6 +362,7 @@ def _scrape_screener(
     frames: list[pd.DataFrame] = []
     offset = 1
     total: int | None = None
+    view = str((extra_params or {}).get("v", "111"))
 
     while True:
         params = dict(extra_params or {})
@@ -323,16 +373,20 @@ def _scrape_screener(
         if resp is None:
             break
 
-        df = _find_table_with_col(resp.text, "Ticker")
+        parsed = _screener_json(resp.text, view)
+        if parsed is None:
+            raise RuntimeError(
+                f"Finviz screener page has no embedded data block ({resp.url}); "
+                "the page layout changed again"
+            )
+        df, page_total = parsed
         if df.empty:
             break
 
         frames.append(df)
 
         if total is None:
-            total = _get_screener_total(resp.text)
-            if total == 0:
-                total = len(df)  # single-page result with no counter
+            total = page_total or len(df)
 
         fetched = sum(len(f) for f in frames)
         if fetched >= total or fetched >= max_results:
@@ -375,8 +429,8 @@ def run_movers() -> None:
         time.sleep(REQUEST_DELAY)
 
     if not frames:
-        print("  No mover data collected.")
-        return
+        # Eight signals all empty means a broken fetch, not a quiet market.
+        raise RuntimeError("Finviz movers: no rows for any of the 8 signals")
 
     combined = pd.concat(frames, ignore_index=True)
     combined = _normalize_cols(combined)
@@ -408,8 +462,7 @@ def run_screener(max_results: int = 500) -> None:
         max_results=max_results,
     )
     if df.empty:
-        print("  No screener data.")
-        return
+        raise RuntimeError("Finviz screener: no S&P 500 rows")
 
     df["fetched_at"] = fetched_at
     df = _normalize_cols(df)
@@ -437,8 +490,7 @@ def run_financials(max_results: int = 500) -> None:
         max_results=max_results,
     )
     if df.empty:
-        print("  No financials data.")
-        return
+        raise RuntimeError("Finviz financials: no S&P 500 rows")
 
     df["fetched_at"] = fetched_at
     df = _normalize_cols(df)

@@ -28,14 +28,32 @@ Usage
   python yahoo_options_pipeline.py --symbols PLTR --skip-history
   python yahoo_options_pipeline.py --resume storage/tmp/options_contracts_PLTR_20260616.csv
   python yahoo_options_pipeline.py --resume storage/tmp/options_contracts_PLTR_20260616.csv --range max
+  python yahoo_options_pipeline.py --range 5d --min-oi 500 --time-budget 4800   # the nightly run
+
+Time budget (--time-budget SECONDS, added 2026-12-18)
+  run_all kills a step at its timeout, and a kill throws away every contract fetched for the
+  symbol in progress (a symbol is saved only once its loop ends). On 2026-12-18 that lost
+  ~1,000 AAPL contracts at 1000/1126. With a budget the pipeline stops itself first: it saves
+  what it has for the current symbol, skips the symbols it did not reach, says so, and exits 1
+  so the step still shows as failed. The budget counts awake time only (awake_seconds()),
+  the same way run_all's timeout does, so a night in Modern Standby does not use it up.
+
+Run log
+  Every run appends one JSON line to storage/logs/yahoo_options_runs.jsonl: awake and wall
+  time, contracts planned/attempted/with data, request errors, and whether it stopped at the
+  budget. scripts/yahoo_options_watch.py reads it after each nightly run and raises
+  YAHOO_OPTIONS_WATCH.txt when a run stopped early, is missing, ran close to its budget, had
+  many request errors, or had a jump in contracts.
 """
 
 import argparse
 import csv
+import ctypes
 import datetime
 import http.cookiejar
 import json
 import os
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -61,6 +79,7 @@ _BROWSER_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0
 
 TMP_DIR     = os.path.join("storage", "tmp")
 HISTORY_DIR = os.path.join("storage", "raw", "options_history")
+RUN_LOG     = os.path.join("storage", "logs", "yahoo_options_runs.jsonl")
 
 # Underlyings pulled when --symbols is omitted. These are the four already in
 # options_history -- this pipeline is deliberately NOT run over the ~505-symbol
@@ -76,6 +95,27 @@ HISTORY_COLS = [
     "contract_symbol", "symbol", "contract_type", "strike_price",
     "expiration_date", "date", "open", "high", "low", "close", "volume", "fetched_at",
 ]
+
+# Chart requests that failed (network error, unexpected HTTP status, 429 retries used
+# up), as opposed to a 404 or an empty answer. Read by fetch_all_histories for the run log.
+_request_errors = 0
+
+
+def awake_seconds() -> float:
+    """Seconds on a clock that stops while the PC sleeps or is in Modern Standby.
+
+    run_all's timeout is a timed wait, and on Windows 8+ timed waits leave out time in
+    low-power states: on 2026-12-18 yahoo_options ran 169 min of wall time, 112 of them in
+    standby, and was killed after ~58 awake minutes. A budget on wall time would stop
+    early after every standby; this matches what the timeout actually counts.
+    QueryUnbiasedInterruptTime is that clock (100 ns units). Elsewhere time.monotonic
+    (CLOCK_MONOTONIC on Linux also stops during suspend).
+    """
+    if sys.platform == "win32":
+        v = ctypes.c_ulonglong()
+        ctypes.windll.kernel32.QueryUnbiasedInterruptTime(ctypes.byref(v))
+        return v.value / 1e7
+    return time.monotonic()
 
 
 # ── session (needed for chain endpoint; chart endpoint works without) ──────────
@@ -131,6 +171,7 @@ def _get_chain(opener: urllib.request.OpenerDirector, crumb: str,
 
 def _get(url: str, label: str = "") -> Optional[dict]:
     """GET a public endpoint (chart API — no session needed)."""
+    global _request_errors
     tag = f" ({label})" if label else ""
     for attempt in range(1, MAX_RETRIES + 1):
         try:
@@ -146,10 +187,13 @@ def _get(url: str, label: str = "") -> Optional[dict]:
                 return None
             else:
                 print(f"    HTTP {e.code}{tag}: {e.reason}")
+                _request_errors += 1
                 return None
         except Exception as exc:
             print(f"    Error{tag}: {exc}")
+            _request_errors += 1
             return None
+    _request_errors += 1
     return None
 
 
@@ -280,8 +324,15 @@ def fetch_contract_history(contract_symbol: str, range_str: str) -> pd.DataFrame
 
 
 def fetch_all_histories(contracts: list[dict], symbol: str, range_str: str, today: str,
-                        min_oi: int = 0) -> None:
+                        min_oi: int = 0, deadline: Optional[float] = None) -> dict:
+    """Fetch and save history for one symbol's contracts; return its run-log stats.
+
+    deadline is an awake_seconds() value. Once it passes, no further contract is
+    started; what was fetched so far is saved and stats["stopped_early"] is True.
+    """
     os.makedirs(HISTORY_DIR, exist_ok=True)
+    t0 = awake_seconds()
+    errors0 = _request_errors
 
     if min_oi > 0:
         before = len(contracts)
@@ -292,6 +343,8 @@ def fetch_all_histories(contracts: list[dict], symbol: str, range_str: str, toda
     all_frames = []
     hits = 0
     empty = 0
+    attempted = 0
+    stopped_early = False
     fetched_at = datetime.datetime.utcnow().isoformat()
 
     print(f"  Fetching history for {total:,} contracts (range={range_str})...")
@@ -300,6 +353,12 @@ def fetch_all_histories(contracts: list[dict], symbol: str, range_str: str, toda
         csym = c.get("contract_symbol")
         if not csym:
             continue
+        if deadline is not None and awake_seconds() >= deadline:
+            stopped_early = True
+            print(f"  ! BUDGET: time budget used up at {i - 1}/{total}; "
+                  f"saving the {hits:,} contracts fetched so far.")
+            break
+        attempted += 1
 
         if i == 1 or i % 100 == 0:
             print(f"    [{i}/{total}] {hits} with data so far...")
@@ -321,17 +380,32 @@ def fetch_all_histories(contracts: list[dict], symbol: str, range_str: str, toda
 
     print(f"  {hits:,} contracts had history, {empty:,} had none.")
 
+    stats = {
+        "symbol": symbol, "planned": total, "attempted": attempted, "with_data": hits,
+        "errors": _request_errors - errors0, "rows_saved": 0,
+        "stopped_early": stopped_early, "awake_s": 0.0,
+    }
     if not all_frames:
         print("  No history data to save.")
-        return
+    else:
+        out = pd.concat(all_frames, ignore_index=True)
+        path = write_partitioned(out, HISTORY_DIR, f"options_history_{symbol}_{today}.parquet")
+        print(f"  Saved {len(out):,} daily bars -> {path}")
+        stats["rows_saved"] = len(out)
+    stats["awake_s"] = round(awake_seconds() - t0, 1)
+    return stats
 
-    out = pd.concat(all_frames, ignore_index=True)
-    path = write_partitioned(out, HISTORY_DIR, f"options_history_{symbol}_{today}.parquet")
-    print(f"  Saved {len(out):,} daily bars -> {path}")
+
+def write_run_record(record: dict, path: Optional[str] = None) -> None:
+    """Append one run's stats to the JSONL run log read by scripts/yahoo_options_watch.py."""
+    path = path or RUN_LOG
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(record) + "\n")
 
 
 # ── main ──────────────────────────────────────────────────────────────────────
-def main():
+def main(argv: Optional[list] = None):
     p = argparse.ArgumentParser(
         description="Fetch Yahoo Finance options chain and per-contract daily OHLCV history."
     )
@@ -365,9 +439,48 @@ def main():
             "Useful for large chains (e.g. --min-oi 100 cuts ~30%% of NVDA contracts). Default: 0 (fetch all)."
         ),
     )
-    args = p.parse_args()
+    p.add_argument(
+        "--time-budget", dest="time_budget", type=int, default=None, metavar="SECONDS",
+        help=(
+            "Stop starting new contracts after this many awake seconds, save what was "
+            "fetched, and exit 1. Keep it below run_all's timeout for the step."
+        ),
+    )
+    args = p.parse_args(argv)
 
     today = datetime.datetime.utcnow().strftime("%Y%m%d")
+    start_awake = awake_seconds()
+    start_wall = time.time()
+    deadline = start_awake + args.time_budget if args.time_budget else None
+    record = {
+        "started_at": datetime.datetime.utcnow().isoformat(timespec="seconds") + "Z",
+        "range": args.range_str, "min_oi": args.min_oi, "time_budget_s": args.time_budget,
+        "symbols": [], "skipped_symbols": [], "no_chain": [],
+    }
+
+    def budget_spent() -> bool:
+        return deadline is not None and awake_seconds() >= deadline
+
+    def finish() -> None:
+        per = record["symbols"]
+        record["finished_at"] = datetime.datetime.utcnow().isoformat(timespec="seconds") + "Z"
+        record["awake_s"] = round(awake_seconds() - start_awake, 1)
+        record["wall_s"] = round(time.time() - start_wall, 1)
+        record["contracts_planned"] = sum(s["planned"] for s in per)
+        record["contracts_attempted"] = sum(s["attempted"] for s in per)
+        record["contracts_with_data"] = sum(s["with_data"] for s in per)
+        record["request_errors"] = sum(s["errors"] for s in per)
+        record["stopped_early"] = (any(s["stopped_early"] for s in per)
+                                   or bool(record["skipped_symbols"]))
+        write_run_record(record)
+        if record["stopped_early"]:
+            cut = [f"{s['symbol']} {s['attempted']}/{s['planned']}"
+                   for s in per if s["stopped_early"]]
+            print(f"\nBUDGET: stopped after {record['awake_s'] / 60:.1f} awake min "
+                  f"(budget {args.time_budget / 60:.0f}). Cut short: {', '.join(cut) or 'none'}; "
+                  f"not reached: {', '.join(record['skipped_symbols']) or 'none'}. "
+                  "Fetched contracts were saved; the 5d window picks up the rest next run.")
+            sys.exit(1)
 
     if args.resume:
         print(f"Resuming from: {args.resume}")
@@ -375,9 +488,14 @@ def main():
         # Contract CSVs written before 2026-07 used "underlying" for the ticker column
         df = df.rename(columns={"underlying": "symbol"})
         for symbol, grp in df.groupby("symbol"):
+            if budget_spent():
+                record["skipped_symbols"].append(symbol)
+                continue
             print(f"\n{'='*60}\n[{symbol}] {len(grp):,} contracts")
-            fetch_all_histories(grp.to_dict("records"), symbol, args.range_str, today,
-                                min_oi=args.min_oi)
+            record["symbols"].append(fetch_all_histories(
+                grp.to_dict("records"), symbol, args.range_str, today,
+                min_oi=args.min_oi, deadline=deadline))
+        finish()
         return
 
     # Phase 1 needs a session; Phase 2 (history) does not
@@ -393,17 +511,24 @@ def main():
     symbols = ([s.strip().upper() for s in args.symbols.split(",")]
                if args.symbols else list(DEFAULT_SYMBOLS))
     for symbol in symbols:
+        if budget_spent():
+            record["skipped_symbols"].append(symbol)
+            continue
         print(f"\n{'='*60}\n[{symbol}]")
 
         contracts = fetch_chain(symbol, opener, crumb)
         if not contracts:
             print(f"  No chain data for {symbol}. Skipping.")
+            record["no_chain"].append(symbol)
             continue
         save_contracts_csv(contracts, symbol, today)
 
         if not args.skip_history:
-            fetch_all_histories(contracts, symbol, args.range_str, today, min_oi=args.min_oi)
+            record["symbols"].append(fetch_all_histories(
+                contracts, symbol, args.range_str, today,
+                min_oi=args.min_oi, deadline=deadline))
 
+    finish()
     print("\nDone.")
 
 

@@ -24,6 +24,9 @@ storage/**/cik_map.json
 storage/dividend_research_cache.json
 storage/quality_reports/
 storage/reports/
+# Model outputs (revenue_growth, treasury_cash): rebuilt by their committed code, results
+# recorded in each package's README.
+storage/ml/
 # HF fundamentals snapshot is a regenerable build artifact (built by
 # build_fundamentals_dataset.py; the authoritative copy lives on HF)
 storage/hf_fundamentals_snapshot/
@@ -35,6 +38,8 @@ annualof.txt
 # Unified paper-trade / forward-book ledger output (strategies/ledger.py):
 # regenerable runtime state, same as storage/reports/.
 storage/ledger/
+# Daily open-book state written by strategies/portfolio.py: runtime state, same as above.
+storage/eval_artifacts/tv_survivor_portfolio_daily/
 
 # Resumable backfill checkpoints (congressional_trades). Regenerable local
 # state, and deliberately outside storage/raw/ so query.py's CATALOG globs
@@ -75,3 +80,4 @@ storage/tv_scripts/
 storage/state/
 
 .streamlit/secrets.toml
+storage/bundle_cache/
