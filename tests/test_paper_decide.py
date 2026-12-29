@@ -4,13 +4,11 @@ import pandas as pd
 import pytest
 
 from paper.accounts import ACCOUNTS
-from paper.decide import (Held, accrued_borrow_fee, client_order_id,
-                          decide_orders, parse_client_order_id)
+from paper.decide import Held, decide_orders
 from paper.strategies import StrategySpec
 
 ACC5 = next(a for a in ACCOUNTS if a.key == "joey_5k")
 PREV = date(2026, 11, 20)
-TODAY = date(2026, 11, 23)
 
 
 def frame(close=50.0, volume=1000.0, n=10, end=PREV, long=False, short=False):
@@ -38,7 +36,7 @@ def make_spec(exit_syms=None, exit_all=True):
 
 def run(frames, held=(), eq=5000.0, spec=None, short=lambda s: True,
         recent=frozenset(), n_universe=None):
-    return decide_orders(ACC5, spec or make_spec(), frames, list(held), TODAY, PREV,
+    return decide_orders(ACC5, spec or make_spec(), frames, list(held), PREV,
                          eq, short, set(recent),
                          len(frames) if n_universe is None else n_universe)
 
@@ -136,21 +134,6 @@ def test_long_wins_and_tiebreak():
     d = run(f)
     assert [(o.symbol, o.action) for o in d.orders] == [("A", "entry_long"),
                                                          ("B", "entry_long")]
-
-
-def test_client_order_id_roundtrip():
-    s = client_order_id("joey_5k", TODAY, "exit", "AAPL", PREV)
-    assert s == "pt|joey_5k|20261123|exit|AAPL|20261120"
-    assert parse_client_order_id(s) == {"account_key": "joey_5k", "today": TODAY,
-                                        "action": "exit", "symbol": "AAPL",
-                                        "sig_date": PREV}
-    assert parse_client_order_id("abc") is None
-
-
-def test_accrued_borrow_fee():
-    d0 = date(2026, 1, 1)
-    got = accrued_borrow_fee([(1000.0, d0, None)], d0 + timedelta(days=73))
-    assert got == pytest.approx(1000 * 0.027 * 73 / 365)
 
 
 def test_reentry_blocked_after_exit_fill():
@@ -264,7 +247,7 @@ def _replay_vs_sim(skip_days=(), max_hold=7):
             continue
         today, prev = idx[k].date(), idx[k - 1].date()
         vis = {s: df.iloc[:k] for s, df in frames.items()}
-        dec = decide_orders(ACC5, spec, vis, list(held), today, prev, 5000.0,
+        dec = decide_orders(ACC5, spec, vis, list(held), prev, 5000.0,
                             lambda s: True, recent, len(vis))
         assert dec.status == "ok"
         recent = set()
@@ -311,7 +294,7 @@ def test_missed_day_exit_fills_one_day_late_not_lost():
 def test_latched_stop_closes_held_and_never_enters():
     f = {"A": frame(), "B": frame(long=True), "C": frame(long=True)}
     held = [Held("A", "long", 3, 50, sig_back(f["A"], 9))]
-    d = decide_orders(ACC5, make_spec(exit_all=False), f, held, TODAY, PREV,
+    d = decide_orders(ACC5, make_spec(exit_all=False), f, held, PREV,
                       4800.0, lambda s: True, set(), 3, stop_latched=True)
     assert d.stopped and d.status == "stopped"
     assert [(o.symbol, o.action, o.side, o.qty) for o in d.orders] == [
@@ -321,13 +304,13 @@ def test_latched_stop_closes_held_and_never_enters():
 
 def test_latched_stop_with_nothing_held_places_nothing():
     f = {"B": frame(long=True)}
-    d = decide_orders(ACC5, make_spec(), f, [], TODAY, PREV, 9999.0,
+    d = decide_orders(ACC5, make_spec(), f, [], PREV, 9999.0,
                       lambda s: True, set(), 1, stop_latched=True)
     assert d.stopped and d.status == "stopped" and d.orders == []
 
 
 def test_not_latched_trades_normally():
     f = {"B": frame(long=True)}
-    d = decide_orders(ACC5, make_spec(), f, [], TODAY, PREV, 4800.0,
+    d = decide_orders(ACC5, make_spec(), f, [], PREV, 4800.0,
                       lambda s: True, set(), 1, stop_latched=False)
     assert not d.stopped and [o.action for o in d.orders] == ["entry_long"]

@@ -12,9 +12,7 @@ from typing import TYPE_CHECKING, Callable
 
 import pandas as pd
 
-from paper.accounts import (BORROW_FEE_BPS_YR, LOSS_LIMIT_USD, PRICE_FLOOR,
-                            SLOT_USD,
-                            AccountSpec)
+from paper.accounts import LOSS_LIMIT_USD, PRICE_FLOOR, SLOT_USD, AccountSpec
 if TYPE_CHECKING:  # annotation only: keeps the dashboard off duckdb/scipy
     from paper.strategies import StrategySpec
 
@@ -37,7 +35,7 @@ class OrderIntent:
     side: str                      # order side: "buy" | "sell"
     qty: int
     action: str                    # entry_long|entry_short|exit|stop_all
-    client_order_id: str
+    sig_date: date | None          # signal bar of the position being opened/closed
 
 
 @dataclass
@@ -46,36 +44,6 @@ class Decision:
     notes: list[str] = field(default_factory=list)
     stopped: bool = False
     status: str = "ok"
-
-
-def client_order_id(account_key: str, today: date, action: str, symbol: str,
-                    sig_date: date) -> str:
-    return f"pt|{account_key}|{today:%Y%m%d}|{action}|{symbol}|{sig_date:%Y%m%d}"
-
-
-def parse_client_order_id(s: str) -> dict | None:
-    if not isinstance(s, str) or not s.startswith("pt|"):
-        return None
-    parts = s.split("|")
-    if len(parts) != 6:
-        return None
-    try:
-        today = pd.Timestamp(parts[2]).date()
-        sig = pd.Timestamp(parts[5]).date()
-    except Exception:
-        return None
-    return {"account_key": parts[1], "today": today, "action": parts[3],
-            "symbol": parts[4], "sig_date": sig}
-
-
-def accrued_borrow_fee(short_lots: list[tuple[float, date, date | None]],
-                       today: date, bps_yr: float = BORROW_FEE_BPS_YR) -> float:
-    total = 0.0
-    for notional, opened, closed in short_lots:
-        end = closed if closed is not None else today
-        days = max((end - opened).days, 0)
-        total += notional * bps_yr / 1e4 * days / 365.0
-    return total
 
 
 def _closing_side(pos_side: str) -> str:
@@ -90,19 +58,16 @@ def _last_date(df: pd.DataFrame) -> date | None:
 
 def decide_orders(account: AccountSpec, spec: StrategySpec,
                   frames: dict[str, pd.DataFrame], held: list[Held],
-                  today: date, prev_trading_day: date, fee_adj_equity: float,
+                  prev_trading_day: date, equity: float,
                   shortable: Callable[[str], bool],
                   recently_exited: set[str],
                   n_universe: int, stop_latched: bool = False) -> Decision:
-    """stop_latched: a stop_all order of this account already exists (filled
-    or not). The stop is permanent: only close what is still held."""
+    """stop_latched: this account has already hit its loss limit. The stop is
+    permanent: only close what is still held."""
     dec = Decision()
 
-    def cid(action, sym, sig):
-        return client_order_id(account.key, today, action, sym, sig or today)
-
     # 1. loss limit (first, even if data is stale); latched once hit
-    breached = fee_adj_equity <= account.start_equity - LOSS_LIMIT_USD
+    breached = equity <= account.start_equity - LOSS_LIMIT_USD
     if stop_latched or breached:
         dec.stopped = True
         dec.status = "stopped"
@@ -110,7 +75,7 @@ def decide_orders(account: AccountSpec, spec: StrategySpec,
         for h in held:
             dec.orders.append(OrderIntent(
                 h.symbol, _closing_side(h.side), h.qty, "stop_all",
-                cid("stop_all", h.symbol, h.sig_date)))
+                h.sig_date))
         return dec
 
     # 2a. fetch coverage: frames missing outright must not hide a bad fetch
@@ -156,7 +121,7 @@ def decide_orders(account: AccountSpec, spec: StrategySpec,
         if fn is not None and any(fn(k, loc, h.avg_entry_price, h.side)
                                   for k in range(loc + 2, j + 1)):
             exits.append(OrderIntent(h.symbol, _closing_side(h.side), h.qty, "exit",
-                                     cid("exit", h.symbol, h.sig_date)))
+                                     h.sig_date))
     dec.orders.extend(exits)
 
     # 4. entries
@@ -197,6 +162,6 @@ def decide_orders(account: AccountSpec, spec: StrategySpec,
         action = "entry_long" if side == "long" else "entry_short"
         dec.orders.append(OrderIntent(
             sym, "buy" if side == "long" else "sell", shares, action,
-            cid(action, sym, prev_trading_day)))
+            prev_trading_day))
         taken += 1
     return dec

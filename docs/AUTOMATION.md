@@ -403,54 +403,42 @@ Get-ScheduledTask | Where-Object { $_.TaskName -like "ClaudeAuto*" -or $_.TaskNa
 
 ## Paper-trading forward test (GitHub Actions + Streamlit, runs in the cloud)
 
-Set up 2026-11-23. Six Alpaca **paper** accounts (no real money) trade three TV-catalog
-candidates (joey_stochrsi_atr, capitulation_stretch_reversion, rsi_bb_inside_strategy),
-each at $5,000 (Alpaca login A) and $10,000 (login B). Design and pass bar:
-`docs/superpowers/specs/2026-11-23-paper-trading-design.md` (section 5).
-Nothing here runs on the laptop.
+Three TV-catalog candidates (joey_stochrsi_atr, capitulation_stretch_reversion,
+rsi_bb_inside_strategy), each as a $5,000 and a $10,000 paper account. There is no broker:
+the job records orders before the close and fills them at the official close with the
+backtest's costs. Design and pass bar: `docs/superpowers/specs/2026-11-23-paper-trading-design.md`
+(section 5, and section 9 for the ledger). Nothing here runs on the laptop.
 
 **What runs, where**
-- `.github/workflows/paper_trade.yml`: hourly on weekdays (`0 14-21 * * 1-5` UTC) from the
-  default branch. `python -m paper.live` acts once per trading day between 09:35 and 15:40 New York time
-  (close minus 20 min on half days). It downloads yfinance daily bars, decides entries and exits,
-  and sends market-on-close orders. Later runs that day see the orders already placed and do nothing.
-  Actions logs carry one status line per account. They never show keys or dollar values (the repo is public).
-- **Orders go out only when the repo variable `PAPER_LIVE` is `true`.** Any other value, or a manual run
-  with `dry_run` ticked, decides and logs but submits nothing.
-- Run log: the private repo named by `PAPER_LOG_REPO`, with one file per month, `runs/YYYY-MM.jsonl`
-  (one row per account per run), written through the GitHub contents API.
-- Dashboard: Streamlit Community Cloud app, main file `paper/dashboard_app.py`, viewable only
-  by Zander. It reads the Alpaca accounts and the run log live.
-- `.github/workflows/paper_data_gate.yml`: a one-off check that yfinance prices on a GitHub
-  runner give the same signals as the local store. Check its artifact with `python -m paper.check_data_gate`.
+- `.github/workflows/paper_trade.yml` runs `python -m paper.daily` about every 3 hours, from the
+  default branch. Each run settles any closed session not settled yet, then records orders for the
+  next one (from 18:00 New York time until 20 minutes before its close). If nothing is due it stops
+  before downloading anything. Late and repeated runs are safe.
+- Ledger: private repo `PAPER_LOG_REPO`, folder `ledger/` (`launch.json`, `orders/<date>.json`,
+  `fills/<date>.json`). The job never changes a written file; do not edit them by hand.
+- Dashboard: private Streamlit Community Cloud app, main file `paper/dashboard_app.py`, Python 3.11.
+  It warns in red if the job stops or a day has no orders yet.
+- `.github/workflows/paper_data_gate.yml`: one-off check that yfinance prices on a GitHub runner give
+  the same signals as the local store (`python -m paper.check_data_gate` reads its artifact).
 
-**Secrets** (fdp: Settings > Secrets and variables > Actions; the same names go in the
-Streamlit app's secrets, plus `PAPER_LAUNCH_DATE`)
-- `APCA_KEY_<KEY>` / `APCA_SECRET_<KEY>` for KEY in `JOEY_5K CAP_5K RSIBB_5K` (login A) and
-  `JOEY_10K CAP_10K RSIBB_10K` (login B)
-- `PAPER_LOG_REPO` (`owner/paper-trading-log`), `PAPER_LOG_TOKEN` (fine-grained, Contents
-  read/write on that repo only)
-- Variable (not secret): `PAPER_LIVE`
+**Settings** (fdp: Settings > Secrets and variables > Actions)
+- Secrets `PAPER_LOG_REPO` (`owner/paper-trading-log`) and `PAPER_LOG_TOKEN` (fine-grained, Contents
+  read/write on that repo only). The Streamlit app needs the same two.
+- Variable `PAPER_LAUNCH_DATE` (`YYYY-MM-DD`, a future trading day) is the launch switch. Unset,
+  scheduled runs do nothing. The first run after it is set writes it to `launch.json`; after that a
+  different value makes the job fail instead of restarting the test.
 
-**Stopping it**
-- Pause all orders: set `PAPER_LIVE` to anything but `true`. Runs continue as dry runs.
-- Stop everything: `gh workflow disable paper-trade` (re-enable with `gh workflow enable paper-trade`).
-- An account down $1,000 stops itself and closes its positions ("hit your loss limit"). Once it trips,
-  it stays stopped.
+**What the log says**: `MISSED <date>` (and a failed run, so GitHub emails) means no orders were
+recorded in time. `waiting: ...` means prices were not published yet and the next run will retry.
+The log is public, so it shows counts only.
 
-**Manual runs**
+**Stopping it**: `gh workflow disable paper-trade`. Each session while it is disabled counts as missed.
+An account down $1,000 closes its positions and stays stopped by itself.
+
+**Test run** (records no orders; also checks that the token can read and write)
 ```powershell
-gh workflow run paper-trade -f dry_run=true     # decide + log only
-gh run list --workflow paper-trade --limit 5    # recent runs
+gh workflow run paper-trade -f dry_run=true
 ```
-
-**Pre-launch key check** (`paper_key_check.yml`, runs `paper/key_check.py`): with the real secrets, checks
-that each key is a working paper key, the balance is the planned $5,000 / $10,000, the account is empty,
-the six keys reach six different accounts, the daily history has no zero-equity points and its labels map
-to trading days, and the log token can write (to `checks/key_check.jsonl`, which the dashboard ignores).
-It also places one 1-share market-on-close SPY order on the first account and cancels it at once (never
-between 15:30 and 16:15 ET); if the log says `cancelled=NO`, cancel that order by hand in Alpaca. Rerun:
-`gh run rerun <run-id>` (or `gh workflow run paper-key-check` once merged). The log ends `KEY CHECK PASS`.
 
 ## Managing
 

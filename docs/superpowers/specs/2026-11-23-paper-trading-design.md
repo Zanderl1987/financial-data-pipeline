@@ -1,6 +1,7 @@
 # Paper-trading forward test for the TV catalog candidates — design
 
-Date: 2026-11-23. Status: draft for Zander's approval.
+Date: 2026-11-23. **Amended 2026-12-28, before launch (section 9): Alpaca is replaced
+by our own ledger. Where section 9 differs from sections 2-8, section 9 applies.**
 
 ## 1. Intent
 
@@ -244,3 +245,52 @@ statuses, never account numbers or key fragments.
 Module layout, exact schedule times, the normal-range band and signal-agreement
 threshold (both fixed and committed before launch), test design, the private log
 store, dashboard visual layout, and dependency trimming for the Actions runner.
+
+## 9. Amendment 2026-12-28: own ledger instead of Alpaca (approved by Zander)
+
+Made before launch: no order had been placed and no result existed.
+
+**Why.** All three strategies trade only at the close, and Alpaca's paper accounts do
+not simulate that. Alpaca staff (forum, 2026-06-24): paper `cls` orders fill at the
+current quote, not the auction price, and random partial fills are added on purpose, so
+the rest can expire. One outside user's bot had 4 of 30 closing buys fill completely and
+23 not at all (one day, not our measurement). The backtest assumes every order fills at
+the close, so a strategy could fail because of the simulator. No other broker's paper
+account was found that is clearly better for closing orders.
+
+**What replaces it.** The cloud job keeps the books itself, in the private log repo:
+- `ledger/orders/<session>.json`: the orders for a session, recorded after the previous
+  close is final (18:00 New York) and at least 20 minutes before that session's close.
+- `ledger/fills/<session>.json`: after that close, the orders filled at the official
+  closing price with the backtest's costs (1 bp per side plus the sqrt-law impact, and
+  270 bps/yr on shorts), and each account's positions and equity.
+- `ledger/launch.json`: launch date and the sha256 of the range and universe files.
+- Files are written once and never replaced by the job. GitHub's commit times show the
+  orders were on record before the close that filled them.
+- A session with no orders recorded in time is a MISSED day. It is never filled in later.
+- A filled order's price is the close as published when the job settles the session.
+- An order whose stock has no closing price that day lapses. Exits are tried again the
+  next session; entries are not.
+- Splits: positions and orders are restated on the new price basis, value unchanged.
+
+**What stays the same.** Strategies, six accounts, $1,000 slots, selection rule, universe,
+the $1,000 loss limit, the 63-day horizon, the expected-range numbers and the pass bar in
+section 5. "Equity" in section 5 now means the ledger's equity, which is already net of
+costs and the borrow fee, exactly as in the simulator that produced the ranges
+(`paper/sim.py`). The loss limit is checked on closing equity; the closing-out orders
+fill at the next close.
+
+**What the test no longer covers.** Real order placement, fill quality, and whether a
+stock could be borrowed to short (every rsi_bb_inside short is assumed possible, as in the
+backtest). Section 5's "costs are tracked, not judged" no longer applies: costs are
+modelled, so there is nothing to track. The test now asks one question: do the strategies'
+signals on new market data give results inside the backtest's range? It is still too short
+to prove profitability (section 1).
+
+**Schedule.** GitHub Actions, about every 3 hours, every day. GitHub started this repo's
+scheduled runs 3 to 15+ hours late in December 2026, so each session's orders have a window
+of about 21 hours and every run does whatever is due.
+
+**Setup Zander has to do (replaces section 7).** One fine-grained GitHub token (Contents
+read/write on `paper-trading-log` only), saved with the repo name as two GitHub Actions
+secrets, and the same two in the private Streamlit app.

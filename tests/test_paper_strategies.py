@@ -28,11 +28,6 @@ def test_six_accounts():
     assert {a.key for a in ACCOUNTS} == {"joey_5k", "cap_5k", "rsibb_5k",
                                          "joey_10k", "cap_10k", "rsibb_10k"}
     assert all((a.start_equity, a.slots) in {(5000.0, 5), (10000.0, 10)} for a in ACCOUNTS)
-    assert {a.login for a in ACCOUNTS if a.start_equity == 5000.0} == {"A"}
-    assert {a.login for a in ACCOUNTS if a.start_equity == 10000.0} == {"B"}
-    a = ACCOUNTS[0]
-    assert a.env_key == f"APCA_KEY_{a.key.upper()}"
-    assert a.env_secret == f"APCA_SECRET_{a.key.upper()}"
 
 
 def test_entries_match_port_and_floor():

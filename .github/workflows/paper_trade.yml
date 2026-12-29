@@ -1,19 +1,26 @@
-# Daily paper-trading job (six Alpaca paper accounts).
-# SAFETY: orders are submitted ONLY when the repo variable PAPER_LIVE is the
-# string 'true' AND this is not a manual run with dry_run=true. Otherwise the
-# job runs with --dry-run (decides and logs, submits nothing). Merging this file
-# therefore gives scheduled dry runs until PAPER_LIVE is set to 'true'
-# (Settings > Secrets and variables > Actions > Variables).
+# Daily paper-trading job. No brokerage: orders are recorded in a private repo
+# before the close and filled later at the official closing price (paper/daily.py).
+#
+# LAUNCH SWITCH: the repo variable PAPER_LAUNCH_DATE (YYYY-MM-DD, a future trading
+# day). Unset, scheduled runs do nothing.
+#
+# GitHub starts scheduled runs hours late (3-15 h seen in December 2026). Orders for
+# a session can be recorded from 18:00 New York time the evening before until 20
+# minutes before that session's close, and every run does whatever is due, so
+# late or skipped starts are harmless while any one lands in that window.
 name: paper-trade
 on:
   schedule:
-    - cron: "0 14-21 * * 1-5"
+    - cron: "17 2,5,8,11,14,17,23 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Decide and log only; submit no orders"
+        description: "Test only: decide from empty accounts, record nothing"
         type: boolean
         default: true
+  push:                       # a dry run when the job's own code changes
+    branches: [paper-trading]
+    paths: ["paper/**", ".github/workflows/paper_trade.yml"]
 permissions:
   contents: read
 concurrency:
@@ -22,28 +29,19 @@ concurrency:
 jobs:
   trade:
     runs-on: ubuntu-latest
-    # a hung fetch must not hold the concurrency group past the next run
+    # a hung download must not hold the concurrency group past the next run
     timeout-minutes: 30
     env:
       PAPER_LOG_REPO: ${{ secrets.PAPER_LOG_REPO }}
       PAPER_LOG_TOKEN: ${{ secrets.PAPER_LOG_TOKEN }}
-      DRY_FLAG: ${{ ((github.event_name == 'workflow_dispatch' && inputs.dry_run) || vars.PAPER_LIVE != 'true') && '--dry-run' || '' }}
-      APCA_KEY_JOEY_5K: ${{ secrets.APCA_KEY_JOEY_5K }}
-      APCA_SECRET_JOEY_5K: ${{ secrets.APCA_SECRET_JOEY_5K }}
-      APCA_KEY_CAP_5K: ${{ secrets.APCA_KEY_CAP_5K }}
-      APCA_SECRET_CAP_5K: ${{ secrets.APCA_SECRET_CAP_5K }}
-      APCA_KEY_RSIBB_5K: ${{ secrets.APCA_KEY_RSIBB_5K }}
-      APCA_SECRET_RSIBB_5K: ${{ secrets.APCA_SECRET_RSIBB_5K }}
-      APCA_KEY_JOEY_10K: ${{ secrets.APCA_KEY_JOEY_10K }}
-      APCA_SECRET_JOEY_10K: ${{ secrets.APCA_SECRET_JOEY_10K }}
-      APCA_KEY_CAP_10K: ${{ secrets.APCA_KEY_CAP_10K }}
-      APCA_SECRET_CAP_10K: ${{ secrets.APCA_SECRET_CAP_10K }}
-      APCA_KEY_RSIBB_10K: ${{ secrets.APCA_KEY_RSIBB_10K }}
-      APCA_SECRET_RSIBB_10K: ${{ secrets.APCA_SECRET_RSIBB_10K }}
+      PAPER_LAUNCH_DATE: ${{ vars.PAPER_LAUNCH_DATE }}
+      DRY_FLAG: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run)) && '--dry-run' || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: paper/requirements-job.txt
       - run: pip install -r paper/requirements-job.txt
-      - run: python -m paper.live $DRY_FLAG
+      - run: python -m paper.daily $DRY_FLAG
